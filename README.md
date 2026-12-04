@@ -2,7 +2,7 @@
 
 Document Chatbot is a mini project that analyzes PDF or DOCX documents that the user uploads and answers the user's questions about them. The user can upload one or more documents and ask one or more questions at once. Every answer has a citation: the document, the page and the exact text that confirms the answer.
 
-Live demo: https://docs-qa-bot.vercel.app (the first request can take about 50 seconds, because the free backend server needs to wake up)
+Live demo: https://docs-qa-bot.vercel.app (the first request can take about a minute, because the free backend server needs to wake up)
 
 ## Tech stack
 
@@ -68,7 +68,7 @@ Open http://localhost:4200 in the browser.
 ## How it works
 
 When documents are uploaded (done once):
-1. The text is read page by page (PDF, or Word converted to PDF with LibreOffice) or paragraph by paragraph (Word without LibreOffice).
+1. The text of a PDF is read page by page. The text of a Word file is always read from the Word file, paragraph by paragraph. If LibreOffice is installed, the Word file is also converted to PDF, but only to find the exact page of every paragraph.
 2. The text is split into chunks of 300 words with 50 words overlap, so a sentence is not lost between two chunks. A chunk never goes over two pages, so every chunk has its page.
 3. Every chunk gets an embedding (text turned into numbers that show its meaning). The file name is added to the chunk text for search, so a question can also find a document by its name.
 
@@ -79,11 +79,11 @@ When a question is asked:
 4. A second AI call checks the answer and removes everything that the quotes do not confirm. It also gets the chunks of the quotes, so it understands quotes from tables (for example the table header).
 5. If there is no answer in the documents, the app says so instead of guessing.
 
-The frontend shows the progress (steps and a progress bar) while the backend works.
+The frontend shows the progress (steps and a progress bar) while the backend works. All calls to the backend are in one Angular service (ApiService).
 
 ## Decisions
 
-- A Word file does not save exact page numbers. It saves only manual page breaks, and Word calculates the other pages when it opens the document (they depend on font, margins and paper size). If LibreOffice is installed, the Word file is converted to PDF and the pages are exact. If not, the app counts the page marks that Word saves, and the page is shown as approximate (~page) together with the paragraph number, which is always exact.
+- A Word file does not save exact page numbers. It saves only manual page breaks, and Word calculates the other pages when it opens the document (they depend on font, margins and paper size). If LibreOffice is installed, the Word file is converted to PDF only to find the pages. The text is always read from the Word file, because text from the converted PDF can come in the wrong order (for example numbers in Cyrillic documents). Words from the Word file and from the PDF are matched, so every paragraph gets its exact page. Without LibreOffice, the app counts the page marks that Word saves, and the page is shown as approximate (~page) together with the paragraph number, which is always exact.
 - Documents are kept in memory, because they are temporary and do not need to stay after the app is closed. Uploading a file with the same name replaces the old one.
 - Questions in Latin script also find text in Cyrillic (and the other way around), and the answer is written in the same language and script as the question.
 - Everything is prepared during upload, so the questions are fast.
@@ -107,10 +107,11 @@ I tested the program a lot and found different bugs (testing never really ends, 
 - The answer to "What was the total revenue in 2025?" was removed, because the answer check saw only the quote "Total 503,000" without the table header. Now the check also sees the chunk of the quote.
 - A question in English got an answer in Serbian. Now the answer is in the language of the question.
 - The paragraph of a quote pointed to the heading above the sentence. Now it is the paragraph where most words of the quote are.
+- With LibreOffice, the text of a Cyrillic Word file came in the wrong order (numbers at the start of a line), because LibreOffice used another font for Cyrillic letters. Now the text is read from the Word file and the PDF is used only for the pages.
 
 I also tested questions that have no answer in the documents (for example, "What is the capital of France?"), questions with numbers and article names, questions written with different words than the document, uploading the same file twice, and more documents and questions at once.
 
-At the end I made a test set of 7 documents with traps (a contract and an annex that changes it, a Cyrillic document, an English report with a table, a price list, a scanned PDF and an empty file) and about 27 questions, including questions with a wrong assumption (for example "Why is the rent 500 euros?" when it is 450).
+At the end I made a test set of 7 documents with traps (a contract and an annex that changes it, a Cyrillic document, an English report with a table, a price list, a scanned PDF and an empty file) and about 32 questions, including questions with a wrong assumption (for example "Why is the rent 500 euros?" when it is 450).
 
 ## Live demo
 
@@ -126,4 +127,5 @@ The frontend is on Vercel and the backend is on Render. The frontend calls the l
 - There is no limit for the number of files or questions. For a real product I would add a maximum file size and number of questions, because of time and API cost.
 - The live demo has no LibreOffice, so Word pages are approximate there. The free Render server sleeps after 15 minutes, and then the uploaded documents are lost. All visitors share the same documents.
 - Comparing the first 4 letters is a simple solution for Serbian word endings. A real Serbian stemmer would be better.
+- The frontend has one component and one service (ApiService) for the backend calls. For a bigger app I would split the upload, questions, answers and progress pop-up into separate components.
 - Next step: an automatic test that runs all test questions and measures accuracy after every change.
