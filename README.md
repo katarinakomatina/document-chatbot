@@ -2,14 +2,16 @@
 
 Document Chatbot is a mini project that analyzes PDF or DOCX documents that the user uploads and answers the user's questions about them. The user can upload one or more documents and ask one or more questions at once. Every answer has a citation: the document, the page and the exact text that confirms the answer.
 
+Live demo: https://docs-qa-bot.vercel.app (the first request can take about 50 seconds, because the free backend server needs to wake up)
+
 ## Tech stack
 
 - Backend: Python
 - Frontend: Angular
-- AI: OpenAI API (text-embedding-3-small for embeddings, gpt-6-luna for answers)
+- AI: OpenAI Embeddings API (text-embedding-3-small) for search and OpenAI Responses API (gpt-6-luna) for answers
 - Editor: Visual Studio Code
 
-Python libraries:
+Python libraries (exact versions are in requirements.txt):
 - fastapi - backend routes (/upload and /ask)
 - uvicorn - runs the backend
 - openai - calls the OpenAI API
@@ -68,13 +70,13 @@ Open http://localhost:4200 in the browser.
 When documents are uploaded (done once):
 1. The text is read page by page (PDF, or Word converted to PDF with LibreOffice) or paragraph by paragraph (Word without LibreOffice).
 2. The text is split into chunks of 300 words with 50 words overlap, so a sentence is not lost between two chunks. A chunk never goes over two pages, so every chunk has its page.
-3. Every chunk gets an embedding (text turned into numbers that show its meaning).
+3. Every chunk gets an embedding (text turned into numbers that show its meaning). The file name is added to the chunk text for search, so a question can also find a document by its name.
 
 When a question is asked:
-1. Hybrid search: the question is compared with every chunk by meaning (embeddings) and by keywords (BM25). Both scores are added together and the 5 best chunks are chosen. Meaning search finds answers written with different words, and keyword search finds exact things like "Article 9", names and numbers.
-2. The AI writes the answer only from these 5 chunks and returns quotes for its claims.
+1. Hybrid search: the question is compared with every chunk by meaning (embeddings) and by keywords (BM25). Keyword search compares only the first 4 letters of every word, because Serbian words change their endings (for example "kazna", "kazne", "kaznom"). Both scores are added together and the 5 best chunks are chosen. Meaning search finds answers written with different words, and keyword search finds exact things like "Article 9", names and numbers.
+2. The AI writes the answer only from these 5 chunks and returns quotes for its claims. If two documents say different things (for example an annex that changes a contract), the answer says which one applies and from when.
 3. The code checks that every quote exists word by word in the chunk. Quotes that do not exist are removed.
-4. A second AI call checks the answer and removes everything that the quotes do not confirm.
+4. A second AI call checks the answer and removes everything that the quotes do not confirm. It also gets the chunks of the quotes, so it understands quotes from tables (for example the table header).
 5. If there is no answer in the documents, the app says so instead of guessing.
 
 The frontend shows the progress (steps and a progress bar) while the backend works.
@@ -83,9 +85,11 @@ The frontend shows the progress (steps and a progress bar) while the backend wor
 
 - A Word file does not save exact page numbers. It saves only manual page breaks, and Word calculates the other pages when it opens the document (they depend on font, margins and paper size). If LibreOffice is installed, the Word file is converted to PDF and the pages are exact. If not, the app counts the page marks that Word saves, and the page is shown as approximate (~page) together with the paragraph number, which is always exact.
 - Documents are kept in memory, because they are temporary and do not need to stay after the app is closed. Uploading a file with the same name replaces the old one.
-- Questions in Latin script also find text in Cyrillic (and the other way around), and the answer is written in the same script as the question.
+- Questions in Latin script also find text in Cyrillic (and the other way around), and the answer is written in the same language and script as the question.
 - Everything is prepared during upload, so the questions are fast.
 - No ready-made search services are used. Search, quote check and answer check are written in the code.
+- It is better to say that there is no answer than to give a wrong answer, because the goal is accuracy.
+- requirements.txt has exact versions, so everyone installs the same versions that I tested.
 
 ## Testing
 
@@ -98,8 +102,19 @@ I tested the program a lot and found different bugs (testing never really ends, 
 - The AI put source numbers like [1] and repeated the quotes in the answer text. Now quotes are shown only as citations.
 - The OpenAI API returned an error because JSON answers require the word "json" in the message.
 - Scanned PDFs and empty files gave no answers without explanation. Now the app shows a warning.
+- I asked "What is written in the first sermon?" and got a wrong answer from another document. The search did not connect "besedi" with "beseda" and did not look at file names, and the answer check did not check if the answer fits the question. Now the search compares the first 4 letters of words and uses file names, and an unclear question gets "no answer".
+- On Render, the backend failed on every request because a newer version of a library was installed. Now requirements.txt has exact versions.
+- The answer to "What was the total revenue in 2025?" was removed, because the answer check saw only the quote "Total 503,000" without the table header. Now the check also sees the chunk of the quote.
+- A question in English got an answer in Serbian. Now the answer is in the language of the question.
+- The paragraph of a quote pointed to the heading above the sentence. Now it is the paragraph where most words of the quote are.
 
 I also tested questions that have no answer in the documents (for example, "What is the capital of France?"), questions with numbers and article names, questions written with different words than the document, uploading the same file twice, and more documents and questions at once.
+
+At the end I made a test set of 7 documents with traps (a contract and an annex that changes it, a Cyrillic document, an English report with a table, a price list, a scanned PDF and an empty file) and about 27 questions, including questions with a wrong assumption (for example "Why is the rent 500 euros?" when it is 450).
+
+## Live demo
+
+The frontend is on Vercel and the backend is on Render. The frontend calls the local backend when it runs on localhost and the Render backend when it runs on Vercel. The API key is saved only in the Render settings.
 
 ## Limitations and next steps
 
@@ -109,3 +124,6 @@ I also tested questions that have no answer in the documents (for example, "What
 - Not every sentence in the answer always gets its own quote, but the second AI check removes claims that are not confirmed.
 - The answer and the check use the same AI model. Next step: a different or stronger model for the check, so it is more independent, but it is slower and costs more.
 - There is no limit for the number of files or questions. For a real product I would add a maximum file size and number of questions, because of time and API cost.
+- The live demo has no LibreOffice, so Word pages are approximate there. The free Render server sleeps after 15 minutes, and then the uploaded documents are lost. All visitors share the same documents.
+- Comparing the first 4 letters is a simple solution for Serbian word endings. A real Serbian stemmer would be better.
+- Next step: an automatic test that runs all test questions and measures accuracy after every change.
