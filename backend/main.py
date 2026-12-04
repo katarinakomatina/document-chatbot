@@ -1,3 +1,4 @@
+import difflib
 import io
 import json
 import math
@@ -65,24 +66,9 @@ def upload(files: list[UploadFile]):
             for chunk in list(chunks):
                 if chunk["document"] == name:
                     chunks.remove(chunk)
-            pdf_data = None
 
             if name.lower().endswith(".pdf"):
-                pdf_data = data
-
-            elif name.lower().endswith(".docx") and soffice is not None:
-                with tempfile.TemporaryDirectory() as folder:
-                    docx_path = os.path.join(folder, "input.docx")
-                    with open(docx_path, "wb") as f:
-                        f.write(data)
-                    subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", folder, docx_path], timeout=120)
-                    pdf_path = os.path.join(folder, "input.pdf")
-                    if os.path.exists(pdf_path):
-                        with open(pdf_path, "rb") as f:
-                            pdf_data = f.read()
-
-            if pdf_data is not None:
-                reader = PdfReader(io.BytesIO(pdf_data))
+                reader = PdfReader(io.BytesIO(data))
                 page_number = 1
                 for page in reader.pages:
                     text = page.extract_text() or ""
@@ -90,9 +76,28 @@ def upload(files: list[UploadFile]):
                     page_number += 1
 
             elif name.lower().endswith(".docx"):
+                pdf_words = []
+                pdf_word_pages = []
+                if soffice is not None:
+                    with tempfile.TemporaryDirectory() as folder:
+                        docx_path = os.path.join(folder, "input.docx")
+                        with open(docx_path, "wb") as f:
+                            f.write(data)
+                        subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", folder, docx_path], timeout=120)
+                        pdf_path = os.path.join(folder, "input.pdf")
+                        if os.path.exists(pdf_path):
+                            page_number = 1
+                            for page in PdfReader(pdf_path).pages:
+                                for word in re.findall(r"[^\W\d_]+", page.extract_text() or ""):
+                                    pdf_words.append(word)
+                                    pdf_word_pages.append(page_number)
+                                page_number += 1
+
                 doc = Document(io.BytesIO(data))
                 full_xml = doc.element.xml
                 has_page_marks = "<w:lastRenderedPageBreak" in full_xml or '<w:br w:type="page"' in full_xml
+                docx_words = []
+                docx_word_items = []
                 page_number = 1
                 paragraph_number = 0
                 for paragraph in doc.paragraphs:
@@ -103,7 +108,28 @@ def upload(files: list[UploadFile]):
                         continue
                     paragraph_number += 1
                     page = page_number if has_page_marks else None
-                    pages.append({"document": name, "page": page, "page_exact": False, "paragraph": paragraph_number, "text": text})
+                    item = {"document": name, "page": page, "page_exact": False, "paragraph": paragraph_number, "text": text}
+                    pages.append(item)
+                    for word in re.findall(r"[^\W\d_]+", text):
+                        docx_words.append(word)
+                        docx_word_items.append(item)
+
+                if pdf_words:
+                    for item in pages:
+                        if item["document"] == name:
+                            item["page"] = None
+                            item["page_exact"] = True
+                    for block in difflib.SequenceMatcher(None, docx_words, pdf_words).get_matching_blocks():
+                        for offset in range(block.size):
+                            item = docx_word_items[block.a + offset]
+                            if item["page"] is None:
+                                item["page"] = pdf_word_pages[block.b + offset]
+                    page_number = 1
+                    for item in pages:
+                        if item["document"] == name:
+                            if item["page"] is None:
+                                item["page"] = page_number
+                            page_number = item["page"]
 
             if not any(item["document"] == name and item["text"].strip() for item in pages):
                 empty_files.append(name)
