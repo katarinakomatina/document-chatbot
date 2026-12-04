@@ -1,5 +1,6 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import { HttpClient, HttpDownloadProgressEvent, HttpEvent, HttpEventType } from '@angular/common/http';
+import { HttpEventType } from '@angular/common/http';
+import { ApiService } from './services/api.service';
 
 interface Citation {
   document: string;
@@ -24,7 +25,6 @@ interface Answer {
   citations: Citation[];
 }
 
-const API_URL = location.hostname === 'localhost' ? 'http://127.0.0.1:8000' : 'https://document-chatbot-7v8o.onrender.com';
 const UPLOAD_STEPS = ['Reading files', 'Splitting text', 'Indexing chunks'];
 const ASK_STEPS = ['Searching documents', 'Writing answer', 'Checking quotes', 'Checking answer'];
 
@@ -35,7 +35,7 @@ const ASK_STEPS = ['Searching documents', 'Writing answer', 'Checking quotes', '
   templateUrl: './app.html',
 })
 export class App {
-  private http = inject(HttpClient);
+  private apiService = inject(ApiService);
 
   protected files = signal<string[]>([]);
   protected uploadError = signal('');
@@ -45,46 +45,44 @@ export class App {
   protected progress = signal<Progress | null>(null);
   protected busy = computed(() => this.progress() !== null);
 
-  private lastLine(event: HttpEvent<string>) {
-    const text = event.type === HttpEventType.Response ? (event.body ?? '') : ((event as HttpDownloadProgressEvent).partialText ?? '');
-    const lines = text.split('\n').slice(0, -1);
-    return lines.length > 0 ? JSON.parse(lines[lines.length - 1]) : null;
-  }
-
   protected upload(event: Event) {
     const input = event.target as HTMLInputElement;
     if (!input.files || input.files.length === 0) {
       return;
     }
 
-    const formData = new FormData();
-    for (const file of Array.from(input.files)) {
-      formData.append('files', file);
-    }
+    const selectedFiles = Array.from(input.files);
     input.value = '';
 
     this.progress.set({ title: 'Processing documents', steps: UPLOAD_STEPS, step: 0, detail: 'Uploading files', percent: 0 });
     this.uploadError.set('');
 
-    this.http.post(`${API_URL}/upload`, formData, { observe: 'events', reportProgress: true, responseType: 'text' }).subscribe({
+    this.apiService.upload(selectedFiles).subscribe({
       next: (httpEvent) => {
         if (httpEvent.type === HttpEventType.DownloadProgress) {
-          const line = this.lastLine(httpEvent);
+          const line = this.apiService.lastLine(httpEvent);
           if (line?.phase) {
+            const stepsDone = line.step + 1;
+            const totalSteps = UPLOAD_STEPS.length;
             this.progress.set({
               title: 'Processing documents',
               steps: UPLOAD_STEPS,
               step: line.step,
               detail: line.phase,
-              percent: ((line.step + 1) / UPLOAD_STEPS.length) * 100,
+              percent: (stepsDone / totalSteps) * 100,
             });
           }
         }
+
         if (httpEvent.type === HttpEventType.Response) {
-          const line = this.lastLine(httpEvent);
-          this.files.update((files) => [...files.filter((file) => !line.files.includes(file)), ...line.files]);
+          const line = this.apiService.lastLine(httpEvent);
+          const uploadedFiles: string[] = line.files;
+          const olderFiles = this.files().filter((file) => !uploadedFiles.includes(file));
+          this.files.set([...olderFiles, ...uploadedFiles]);
+
           if (line.empty_files.length > 0) {
-            this.uploadError.set(`No text found in ${line.empty_files.join(', ')}. Scanned documents are not supported.`);
+            const emptyFileNames = line.empty_files.join(', ');
+            this.uploadError.set(`No text found in ${emptyFileNames}. Scanned documents are not supported.`);
           }
           this.progress.set(null);
         }
@@ -97,21 +95,29 @@ export class App {
   }
 
   protected addQuestion() {
-    this.questions.update((questions) => [...questions, '']);
+    this.questions.set([...this.questions(), '']);
   }
 
   protected removeQuestion(index: number) {
-    this.questions.update((questions) => questions.filter((_, i) => i !== index));
+    const remainingQuestions = this.questions().filter((_, questionIndex) => questionIndex !== index);
+    this.questions.set(remainingQuestions);
   }
 
   protected updateQuestion(index: number, value: string) {
-    this.questions.update((questions) => questions.map((question, i) => (i === index ? value : question)));
+    const updatedQuestions = [...this.questions()];
+    updatedQuestions[index] = value;
+    this.questions.set(updatedQuestions);
   }
 
   protected ask() {
-    const questions = this.questions()
-      .map((question) => question.trim())
-      .filter((question) => question !== '');
+    const questions: string[] = [];
+    for (const question of this.questions()) {
+      const trimmedQuestion = question.trim();
+      if (trimmedQuestion !== '') {
+        questions.push(trimmedQuestion);
+      }
+    }
+
     if (questions.length === 0 || this.busy()) {
       return;
     }
@@ -119,23 +125,32 @@ export class App {
     this.progress.set({ title: 'Answering questions', steps: ASK_STEPS, step: 0, detail: '', percent: 0 });
     this.askError.set('');
 
-    this.http.post(`${API_URL}/ask`, { questions }, { observe: 'events', reportProgress: true, responseType: 'text' }).subscribe({
+    this.apiService.ask(questions).subscribe({
       next: (httpEvent) => {
         if (httpEvent.type === HttpEventType.DownloadProgress) {
-          const line = this.lastLine(httpEvent);
+          const line = this.apiService.lastLine(httpEvent);
           if (line?.phase) {
+            const stepsDone = (line.question - 1) * ASK_STEPS.length + line.step + 1;
+            const totalSteps = line.questions * ASK_STEPS.length;
+
+            let detail = '';
+            if (line.questions > 1) {
+              detail = `Question ${line.question} of ${line.questions}`;
+            }
+
             this.progress.set({
               title: 'Answering questions',
               steps: ASK_STEPS,
               step: line.step,
-              detail: line.questions > 1 ? `Question ${line.question} of ${line.questions}` : '',
-              percent: (((line.question - 1) * ASK_STEPS.length + line.step + 1) / (line.questions * ASK_STEPS.length)) * 100,
+              detail: detail,
+              percent: (stepsDone / totalSteps) * 100,
             });
           }
         }
+
         if (httpEvent.type === HttpEventType.Response) {
-          const line = this.lastLine(httpEvent);
-          this.answers.update((answers) => [...answers, ...line.answers]);
+          const line = this.apiService.lastLine(httpEvent);
+          this.answers.set([...this.answers(), ...line.answers]);
           this.questions.set(['']);
           this.progress.set(null);
         }

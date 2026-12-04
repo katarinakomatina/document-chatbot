@@ -32,6 +32,13 @@ CHAT_MODEL = "gpt-6-luna"
 TOP_K = 5
 MEANING_WEIGHT = 0.5
 WORD_PREFIX = 4
+BM25_K1 = 1.5
+BM25_B = 0.75
+
+WORD_PATTERN = r"\w+"
+LETTERS_ONLY_PATTERN = r"[^\W\d_]+"
+PAGE_MARK = "<w:lastRenderedPageBreak"
+PAGE_BREAK = '<w:br w:type="page"'
 
 TO_LATIN = str.maketrans({
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ђ": "dj", "е": "e", "ж": "z", "з": "z", "и": "i",
@@ -52,7 +59,9 @@ if soffice is None and os.path.exists(r"C:\Program Files\LibreOffice\program\sof
 
 @app.post("/upload")
 def upload(files: list[UploadFile]):
-    uploaded = [(file.filename, file.file.read()) for file in files]
+    uploaded = []
+    for file in files:
+        uploaded.append((file.filename, file.file.read()))
 
     def run():
         pages = []
@@ -63,86 +72,112 @@ def upload(files: list[UploadFile]):
             yield json.dumps({"phase": f"Reading {name} ({file_number}/{len(uploaded)})", "step": 0}) + "\n"
             file_number += 1
 
-            for chunk in list(chunks):
-                if chunk["document"] == name:
-                    chunks.remove(chunk)
+            for old_chunk in list(chunks):
+                if old_chunk["document"] == name:
+                    chunks.remove(old_chunk)
 
-            if name.lower().endswith(".pdf"):
+            is_pdf = name.lower().endswith(".pdf")
+            is_docx = name.lower().endswith(".docx")
+
+            if is_pdf:
                 reader = PdfReader(io.BytesIO(data))
                 page_number = 1
                 for page in reader.pages:
-                    text = page.extract_text() or ""
-                    pages.append({"document": name, "page": page_number, "page_exact": True, "paragraph": None, "text": text})
+                    page_text = page.extract_text() or ""
+                    pages.append({"document": name, "page": page_number, "page_exact": True, "paragraph": None, "text": page_text})
                     page_number += 1
 
-            elif name.lower().endswith(".docx"):
+            if is_docx:
                 pdf_words = []
                 pdf_word_pages = []
+
                 if soffice is not None:
                     with tempfile.TemporaryDirectory() as folder:
                         docx_path = os.path.join(folder, "input.docx")
-                        with open(docx_path, "wb") as f:
-                            f.write(data)
-                        subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", folder, docx_path], timeout=120)
                         pdf_path = os.path.join(folder, "input.pdf")
+                        with open(docx_path, "wb") as docx_file:
+                            docx_file.write(data)
+                        subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", folder, docx_path], timeout=120)
+
                         if os.path.exists(pdf_path):
                             page_number = 1
                             for page in PdfReader(pdf_path).pages:
-                                for word in re.findall(r"[^\W\d_]+", page.extract_text() or ""):
+                                page_text = page.extract_text() or ""
+                                for word in re.findall(LETTERS_ONLY_PATTERN, page_text):
                                     pdf_words.append(word)
                                     pdf_word_pages.append(page_number)
                                 page_number += 1
 
-                doc = Document(io.BytesIO(data))
-                full_xml = doc.element.xml
-                has_page_marks = "<w:lastRenderedPageBreak" in full_xml or '<w:br w:type="page"' in full_xml
+                document = Document(io.BytesIO(data))
+                document_xml = document.element.xml
+                has_page_marks = PAGE_MARK in document_xml or PAGE_BREAK in document_xml
+
                 docx_words = []
-                docx_word_items = []
+                docx_word_paragraphs = []
                 page_number = 1
                 paragraph_number = 0
-                for paragraph in doc.paragraphs:
-                    xml = paragraph._p.xml
-                    page_number += xml.count("<w:lastRenderedPageBreak") + xml.count('<w:br w:type="page"')
-                    text = paragraph.text.strip()
-                    if text == "":
+
+                for paragraph in document.paragraphs:
+                    paragraph_xml = paragraph._p.xml
+                    page_number += paragraph_xml.count(PAGE_MARK)
+                    page_number += paragraph_xml.count(PAGE_BREAK)
+
+                    paragraph_text = paragraph.text.strip()
+                    if paragraph_text == "":
                         continue
                     paragraph_number += 1
-                    page = page_number if has_page_marks else None
-                    item = {"document": name, "page": page, "page_exact": False, "paragraph": paragraph_number, "text": text}
-                    pages.append(item)
-                    for word in re.findall(r"[^\W\d_]+", text):
+
+                    if has_page_marks:
+                        approximate_page = page_number
+                    else:
+                        approximate_page = None
+
+                    paragraph_item = {"document": name, "page": approximate_page, "page_exact": False, "paragraph": paragraph_number, "text": paragraph_text}
+                    pages.append(paragraph_item)
+
+                    for word in re.findall(LETTERS_ONLY_PATTERN, paragraph_text):
                         docx_words.append(word)
-                        docx_word_items.append(item)
+                        docx_word_paragraphs.append(paragraph_item)
 
                 if pdf_words:
                     for item in pages:
                         if item["document"] == name:
                             item["page"] = None
                             item["page_exact"] = True
-                    for block in difflib.SequenceMatcher(None, docx_words, pdf_words).get_matching_blocks():
+
+                    matcher = difflib.SequenceMatcher(None, docx_words, pdf_words)
+                    for block in matcher.get_matching_blocks():
                         for offset in range(block.size):
-                            item = docx_word_items[block.a + offset]
-                            if item["page"] is None:
-                                item["page"] = pdf_word_pages[block.b + offset]
-                    page_number = 1
+                            paragraph_item = docx_word_paragraphs[block.a + offset]
+                            pdf_page = pdf_word_pages[block.b + offset]
+                            if paragraph_item["page"] is None:
+                                paragraph_item["page"] = pdf_page
+
+                    previous_page = 1
                     for item in pages:
                         if item["document"] == name:
                             if item["page"] is None:
-                                item["page"] = page_number
-                            page_number = item["page"]
+                                item["page"] = previous_page
+                            previous_page = item["page"]
 
-            if not any(item["document"] == name and item["text"].strip() for item in pages):
+            has_text = False
+            for item in pages:
+                if item["document"] == name and item["text"].strip() != "":
+                    has_text = True
+            if not has_text:
                 empty_files.append(name)
 
         yield json.dumps({"phase": "Splitting text into chunks", "step": 1}) + "\n"
 
         groups = []
         for item in pages:
-            if groups and groups[-1]["document"] == item["document"] and groups[-1]["page"] == item["page"]:
+            same_page_as_last_group = groups and groups[-1]["document"] == item["document"] and groups[-1]["page"] == item["page"]
+            if same_page_as_last_group:
                 group = groups[-1]
             else:
                 group = {"document": item["document"], "page": item["page"], "page_exact": item["page_exact"], "words": [], "paragraphs": []}
                 groups.append(group)
+
             for word in item["text"].split():
                 group["words"].append(word)
                 group["paragraphs"].append(item["paragraph"])
@@ -152,28 +187,47 @@ def upload(files: list[UploadFile]):
             start = 0
             while start < len(group["words"]):
                 end = start + CHUNK_WORDS
+                chunk_words = group["words"][start:end]
+                chunk_paragraphs = group["paragraphs"][start:end]
                 new_chunks.append({
                     "document": group["document"],
                     "page": group["page"],
                     "page_exact": group["page_exact"],
-                    "text": " ".join(group["words"][start:end]),
-                    "word_paragraphs": group["paragraphs"][start:end],
+                    "text": " ".join(chunk_words),
+                    "word_paragraphs": chunk_paragraphs,
                 })
+
                 if end >= len(group["words"]):
                     break
                 start = end - OVERLAP_WORDS
 
         for start in range(0, len(new_chunks), 100):
-            yield json.dumps({"phase": f"Indexing chunks ({min(start + 100, len(new_chunks))}/{len(new_chunks)})", "step": 2}) + "\n"
             batch = new_chunks[start:start + 100]
-            search_texts = [os.path.splitext(chunk["document"])[0] + "\n" + chunk["text"] for chunk in batch]
+            indexed_count = min(start + 100, len(new_chunks))
+            yield json.dumps({"phase": f"Indexing chunks ({indexed_count}/{len(new_chunks)})", "step": 2}) + "\n"
+
+            search_texts = []
+            for chunk in batch:
+                document_title = os.path.splitext(chunk["document"])[0]
+                search_texts.append(document_title + "\n" + chunk["text"])
+
             response = client.embeddings.create(model=EMBEDDING_MODEL, input=search_texts)
-            for chunk, search_text, item in zip(batch, search_texts, response.data):
-                chunk["embedding"] = item.embedding
-                chunk["words"] = [word[:WORD_PREFIX] for word in re.findall(r"\w+", search_text.lower().translate(TO_LATIN))]
+
+            for chunk, search_text, embedding_item in zip(batch, search_texts, response.data):
+                chunk["embedding"] = embedding_item.embedding
+
+                latin_text = search_text.lower().translate(TO_LATIN)
+                chunk["words"] = []
+                for word in re.findall(WORD_PATTERN, latin_text):
+                    chunk["words"].append(word[:WORD_PREFIX])
 
         chunks.extend(new_chunks)
-        files_with_text = [name for name, data in uploaded if name not in empty_files]
+
+        files_with_text = []
+        for name, data in uploaded:
+            if name not in empty_files:
+                files_with_text.append(name)
+
         yield json.dumps({"done": True, "files": files_with_text, "empty_files": empty_files, "chunks_added": len(new_chunks), "chunks_total": len(chunks)}) + "\n"
 
     return StreamingResponse(run(), media_type="application/x-ndjson")
@@ -223,25 +277,43 @@ def ask(request: AskRequest):
             yield json.dumps({"phase": "Searching documents", "step": 0, **progress}) + "\n"
 
             question_embedding = client.embeddings.create(model=EMBEDDING_MODEL, input=[question]).data[0].embedding
-            question_words = set(word[:WORD_PREFIX] for word in re.findall(r"\w+", question.lower().translate(TO_LATIN)))
 
-            average_length = sum(len(chunk["words"]) for chunk in chunks) / len(chunks)
+            question_words = set()
+            latin_question = question.lower().translate(TO_LATIN)
+            for word in re.findall(WORD_PATTERN, latin_question):
+                question_words.add(word[:WORD_PREFIX])
+
+            total_words = 0
+            for chunk in chunks:
+                total_words += len(chunk["words"])
+            average_length = total_words / len(chunks)
+
             document_frequency = {}
             for word in question_words:
-                document_frequency[word] = sum(1 for chunk in chunks if word in chunk["words"])
+                document_frequency[word] = 0
+                for chunk in chunks:
+                    if word in chunk["words"]:
+                        document_frequency[word] += 1
 
             meaning_scores = []
             keyword_scores = []
             for chunk in chunks:
-                meaning_scores.append(sum(a * b for a, b in zip(question_embedding, chunk["embedding"])))
+                meaning_score = 0
+                for question_value, chunk_value in zip(question_embedding, chunk["embedding"]):
+                    meaning_score += question_value * chunk_value
+                meaning_scores.append(meaning_score)
 
                 keyword_score = 0
+                length_ratio = len(chunk["words"]) / average_length
                 for word in question_words:
                     count = chunk["words"].count(word)
                     if count == 0:
                         continue
-                    idf = math.log(1 + (len(chunks) - document_frequency[word] + 0.5) / (document_frequency[word] + 0.5))
-                    keyword_score += idf * count * 2.5 / (count + 1.5 * (0.25 + 0.75 * len(chunk["words"]) / average_length))
+                    chunks_with_word = document_frequency[word]
+                    chunks_without_word = len(chunks) - chunks_with_word
+                    rarity = math.log(1 + (chunks_without_word + 0.5) / (chunks_with_word + 0.5))
+                    frequency = count * (BM25_K1 + 1) / (count + BM25_K1 * (1 - BM25_B + BM25_B * length_ratio))
+                    keyword_score += rarity * frequency
                 keyword_scores.append(keyword_score)
 
             lowest_meaning = min(meaning_scores)
@@ -249,21 +321,36 @@ def ask(request: AskRequest):
             highest_keyword = max(keyword_scores)
 
             results = []
-            for chunk, meaning, keyword in zip(chunks, meaning_scores, keyword_scores):
-                meaning_normalized = (meaning - lowest_meaning) / (highest_meaning - lowest_meaning) if highest_meaning > lowest_meaning else 0
-                keyword_normalized = keyword / highest_keyword if highest_keyword > 0 else 0
-                results.append({"chunk": chunk, "score": MEANING_WEIGHT * meaning_normalized + (1 - MEANING_WEIGHT) * keyword_normalized})
+            for chunk, meaning_score, keyword_score in zip(chunks, meaning_scores, keyword_scores):
+                if highest_meaning > lowest_meaning:
+                    meaning_normalized = (meaning_score - lowest_meaning) / (highest_meaning - lowest_meaning)
+                else:
+                    meaning_normalized = 0
+
+                if highest_keyword > 0:
+                    keyword_normalized = keyword_score / highest_keyword
+                else:
+                    keyword_normalized = 0
+
+                score = MEANING_WEIGHT * meaning_normalized + (1 - MEANING_WEIGHT) * keyword_normalized
+                results.append({"chunk": chunk, "score": score})
 
             results.sort(key=lambda result: result["score"], reverse=True)
-            sources = [result["chunk"] for result in results[:TOP_K]]
+
+            sources = []
+            for result in results[:TOP_K]:
+                sources.append(result["chunk"])
 
             sources_text = ""
-            number = 1
+            source_number = 1
             for source in sources:
-                sources_text += f"[{number}] {source['document']}, page {source['page']}:\n{source['text']}\n\n"
-                number += 1
+                sources_text += f"[{source_number}] {source['document']}, page {source['page']}:\n{source['text']}\n\n"
+                source_number += 1
 
-            script = "Cyrillic" if re.search(r"[\u0400-\u04FF]", question) else "Latin"
+            if re.search(r"[\u0400-\u04FF]", question):
+                script = "Cyrillic"
+            else:
+                script = "Latin"
 
             yield json.dumps({"phase": "Writing answer", "step": 1, **progress}) + "\n"
 
@@ -286,24 +373,36 @@ def ask(request: AskRequest):
             citations = []
             cited_sources = []
             for citation in result.get("citations", []):
-                number = citation.get("source")
-                quote = " ".join(str(citation.get("quote", "")).translate(NORMALIZE_QUOTE).split())
-                if not isinstance(number, int) or number < 1 or number > len(sources) or quote == "":
+                source_index = citation.get("source")
+                raw_quote = str(citation.get("quote", ""))
+                quote = " ".join(raw_quote.translate(NORMALIZE_QUOTE).split())
+
+                if not isinstance(source_index, int):
                     continue
-                source = sources[number - 1]
+                if source_index < 1 or source_index > len(sources):
+                    continue
+                if quote == "":
+                    continue
+
+                source = sources[source_index - 1]
                 source_text = source["text"].translate(NORMALIZE_QUOTE)
                 position = source_text.find(quote)
                 if position == -1:
                     continue
-                word_index = source_text[:position].count(" ")
-                quote_paragraphs = source["word_paragraphs"][word_index:word_index + len(quote.split())]
+
+                first_word_index = source_text[:position].count(" ")
+                quote_word_count = len(quote.split())
+                quote_paragraphs = source["word_paragraphs"][first_word_index:first_word_index + quote_word_count]
+                most_common_paragraph = max(quote_paragraphs, key=quote_paragraphs.count)
+
                 if source not in cited_sources:
                     cited_sources.append(source)
+
                 citations.append({
                     "document": source["document"],
                     "page": source["page"],
                     "page_exact": source["page_exact"],
-                    "paragraph": max(quote_paragraphs, key=quote_paragraphs.count),
+                    "paragraph": most_common_paragraph,
                     "quote": quote,
                 })
 
@@ -317,12 +416,18 @@ def ask(request: AskRequest):
 
             yield json.dumps({"phase": "Checking answer", "step": 3, **progress}) + "\n"
 
-            quotes_text = "\n".join(f"- {citation['quote']}" for citation in citations)
-            context_text = "\n\n".join(f"{source['document']}, page {source['page']}:\n{source['text']}" for source in cited_sources)
+            quotes_text = ""
+            for citation in citations:
+                quotes_text += f"- {citation['quote']}\n"
+
+            context_text = ""
+            for source in cited_sources:
+                context_text += f"{source['document']}, page {source['page']}:\n{source['text']}\n\n"
+
             check = client.responses.create(
                 model=CHAT_MODEL,
                 instructions=CHECK_INSTRUCTIONS,
-                input=f"Question: {question}\n\nAnswer: {result.get('answer', '')}\n\nQuotes:\n{quotes_text}\n\nSource texts of the quotes:\n{context_text}\n\nAnswer in JSON.",
+                input=f"Question: {question}\n\nAnswer: {result.get('answer', '')}\n\nQuotes:\n{quotes_text}\nSource texts of the quotes:\n{context_text}Answer in JSON.",
                 reasoning={"effort": "low"},
                 text={"format": {"type": "json_object"}},
             )
