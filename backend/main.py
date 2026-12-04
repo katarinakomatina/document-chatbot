@@ -460,4 +460,31 @@ def ask(request: AskRequest):
 
             quotes_text = ""
             for citation in citations:
-                quotes_text
+                quotes_text += f"- {citation['quote']}\n"
+
+            context_text = ""
+            for source in cited_sources:
+                context_text += f"{source['document']}, page {source['page']}:\n{source['text']}\n\n"
+
+            check = client.responses.create(
+                model=CHAT_MODEL,
+                instructions=CHECK_INSTRUCTIONS,
+                input=f"Question: {question}\n\nAnswer: {result.get('answer', '')}\n\nQuotes:\n{quotes_text}\nSource texts of the quotes:\n{context_text}Answer in JSON.",
+                reasoning={"effort": "low"},
+                text={"format": {"type": "json_object"}},
+            )
+
+            try:
+                checked = json.loads(check.output_text)
+            except json.JSONDecodeError:
+                checked = {"found": False, "answer": "The answer could not be verified. Please try again."}
+
+            if not checked.get("found"):
+                answers.append({"question": question, "found": False, "answer": checked.get("answer", ""), "citations": []})
+                continue
+
+            answers.append({"question": question, "found": True, "answer": checked.get("answer", ""), "citations": citations})
+
+        yield json.dumps({"done": True, "answers": answers}) + "\n"
+
+    return StreamingResponse(run(), media_type="application/x-ndjson")
