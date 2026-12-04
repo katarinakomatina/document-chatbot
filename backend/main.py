@@ -30,6 +30,7 @@ EMBEDDING_MODEL = "text-embedding-3-small"
 CHAT_MODEL = "gpt-6-luna"
 TOP_K = 5
 MEANING_WEIGHT = 0.5
+WORD_PREFIX = 4
 
 TO_LATIN = str.maketrans({
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ђ": "dj", "е": "e", "ж": "z", "з": "z", "и": "i",
@@ -139,10 +140,11 @@ def upload(files: list[UploadFile]):
         for start in range(0, len(new_chunks), 100):
             yield json.dumps({"phase": f"Indexing chunks ({min(start + 100, len(new_chunks))}/{len(new_chunks)})", "step": 2}) + "\n"
             batch = new_chunks[start:start + 100]
-            response = client.embeddings.create(model=EMBEDDING_MODEL, input=[chunk["text"] for chunk in batch])
-            for chunk, item in zip(batch, response.data):
+            search_texts = [os.path.splitext(chunk["document"])[0] + "\n" + chunk["text"] for chunk in batch]
+            response = client.embeddings.create(model=EMBEDDING_MODEL, input=search_texts)
+            for chunk, search_text, item in zip(batch, search_texts, response.data):
                 chunk["embedding"] = item.embedding
-                chunk["words"] = re.findall(r"\w+", chunk["text"].lower().translate(TO_LATIN))
+                chunk["words"] = [word[:WORD_PREFIX] for word in re.findall(r"\w+", search_text.lower().translate(TO_LATIN))]
 
         chunks.extend(new_chunks)
         files_with_text = [name for name, data in uploaded if name not in empty_files]
@@ -154,7 +156,7 @@ def upload(files: list[UploadFile]):
 ANSWER_INSTRUCTIONS = """You answer questions using only the numbered sources below.
 Rules:
 - Use only information from the sources. Never use your own knowledge.
-- If the sources do not contain the answer, set "found" to false and say in the answer that the documents do not contain it.
+- If the sources do not answer this exact question, set "found" to false and say in the answer that the documents do not contain it.
 - Write the answer in the same language and the same script (Latin or Cyrillic) as the question, even if the sources use a different script.
 - Do not put source numbers like [1] or quotes in the answer text. Quotes go only in "citations".
 - For every claim, add a citation with the source number and a quote.
@@ -167,7 +169,7 @@ Rules:
 - Keep only the parts of the answer that are directly supported by the quotes. Remove everything else.
 - Do not add any new information.
 - Keep the same language and script as the answer.
-- If the quotes do not support the answer at all, set "found" to false and say that the documents do not contain the answer.
+- If the quotes do not support the answer at all, or the answer does not answer the question, set "found" to false and say that the documents do not contain the answer.
 Return only JSON in this format:
 {"found": true, "answer": "..."}"""
 
@@ -193,7 +195,7 @@ def ask(request: AskRequest):
             yield json.dumps({"phase": "Searching documents", "step": 0, **progress}) + "\n"
 
             question_embedding = client.embeddings.create(model=EMBEDDING_MODEL, input=[question]).data[0].embedding
-            question_words = set(re.findall(r"\w+", question.lower().translate(TO_LATIN)))
+            question_words = set(word[:WORD_PREFIX] for word in re.findall(r"\w+", question.lower().translate(TO_LATIN)))
 
             average_length = sum(len(chunk["words"]) for chunk in chunks) / len(chunks)
             document_frequency = {}
