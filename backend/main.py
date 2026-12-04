@@ -9,6 +9,7 @@ import tempfile
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
 from pypdf import PdfReader
 from docx import Document
@@ -17,6 +18,7 @@ load_dotenv()
 client = OpenAI()
 
 app = FastAPI()
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:4200"], allow_methods=["*"], allow_headers=["*"])
 
 chunks = []
 
@@ -33,6 +35,8 @@ TO_LATIN = str.maketrans({
     "с": "s", "т": "t", "ћ": "c", "у": "u", "ф": "f", "х": "h", "ц": "c", "ч": "c", "џ": "dz", "ш": "s",
     "č": "c", "ć": "c", "š": "s", "ž": "z", "đ": "dj",
 })
+
+NO_QUOTE_MARKS = str.maketrans("", "", "\"'“”„‟«»‘’‚`")
 
 soffice = shutil.which("soffice") or shutil.which("libreoffice")
 if soffice is None and os.path.exists(r"C:\Program Files\LibreOffice\program\soffice.exe"):
@@ -204,14 +208,15 @@ def ask(question: str):
     citations = []
     for citation in result.get("citations", []):
         number = citation.get("source")
-        quote = " ".join(str(citation.get("quote", "")).split())
+        quote = " ".join(str(citation.get("quote", "")).translate(NO_QUOTE_MARKS).split())
         if not isinstance(number, int) or number < 1 or number > len(sources) or quote == "":
             continue
         source = sources[number - 1]
-        position = source["text"].find(quote)
+        source_text = source["text"].translate(NO_QUOTE_MARKS)
+        position = source_text.find(quote)
         if position == -1:
             continue
-        word_index = source["text"][:position].count(" ")
+        word_index = source_text[:position].count(" ")
         citations.append({
             "document": source["document"],
             "page": source["page"],
