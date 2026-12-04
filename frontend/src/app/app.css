@@ -1,0 +1,170 @@
+main {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 32px 20px;
+}
+
+header h1 {
+  margin: 0 0 4px;
+  font-size: 28px;
+}
+
+header p {
+  margin: 0 0 24px;
+  color: #6b7280;
+}
+
+.upload {
+  background: white;
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  margin-bottom: 24px;
+}
+
+.upload-button {
+  display: inline-block;
+  background: #4f46e5;
+  color: white;
+  padding: 10px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.upload-button.disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.files {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0 0;
+}
+
+.files li {
+  padding: 6px 0;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.hint {
+  color: #9ca3af;
+  margin: 12px 0 0;
+}
+
+.question {
+  background: #4f46e5;
+  color: white;
+  padding: 12px 16px;
+  border-radius: 12px 12px 4px 12px;
+  margin: 16px 0 8px auto;
+  width: fit-content;
+  max-width: 80%;
+}
+
+.answer {
+  background: white;
+  padding: 14px 16px;
+  border-radius: 12px 12px 12px 4px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  max-width: 90%;
+}
+
+.answer p {
+  margin: 0;
+}
+
+.not-found {
+  color: #6b7280;
+}
+
+.thinking {
+  color: #9ca3af;
+  font-style: italic;
+}
+
+.citation {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  background: #f5f5ff;
+  border-left: 3px solid #4f46e5;
+  border-radius: 6px;
+}
+
+.citation p {
+  font-style: italic;
+}
+
+.citation footer {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.error {
+  color: #dc2626;
+}
+
+.ask {
+  background: white;
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  margin-bottom: 24px;
+}
+
+.question-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.question-row input {
+  flex: 1;
+  padding: 12px 14px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+.remove {
+  background: none;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  width: 42px;
+  font-size: 20px;
+  color: #6b7280;
+  cursor: pointer;
+}
+
+.ask-actions {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+.add {
+  background: none;
+  border: none;
+  color: #4f46e5;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 8px 0;
+}
+
+.submit {
+  background: #4f46e5;
+  color: white;
+  border: none;
+  padding: 10px 22px;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ask button:disabled,
+.ask input:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

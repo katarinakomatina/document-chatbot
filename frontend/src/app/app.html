@@ -1,0 +1,78 @@
+<main>
+  <header>
+    <h1>Document Chatbot</h1>
+    <p>Upload PDF or DOCX files and ask questions about them.</p>
+  </header>
+
+  <section class="upload">
+    <label class="upload-button" [class.disabled]="uploading()">
+      {{ uploading() ? 'Uploading...' : 'Upload documents' }}
+      <input type="file" accept=".pdf,.docx" multiple hidden [disabled]="uploading()" (change)="upload($event)" />
+    </label>
+
+    @if (uploadError()) {
+      <p class="error">{{ uploadError() }}</p>
+    }
+
+    @if (files().length > 0) {
+      <ul class="files">
+        @for (file of files(); track file) {
+          <li>📄 {{ file }}</li>
+        }
+      </ul>
+    } @else {
+      <p class="hint">No documents uploaded yet.</p>
+    }
+  </section>
+
+  <form class="ask" (submit)="$event.preventDefault(); ask()">
+    @for (question of questions(); track $index; let i = $index) {
+      <div class="question-row">
+        <input
+          [value]="question"
+          (input)="updateQuestion(i, $any($event.target).value)"
+          placeholder="Ask a question about your documents..."
+          [disabled]="files().length === 0 || pending() > 0"
+        />
+        @if (questions().length > 1) {
+          <button type="button" class="remove" (click)="removeQuestion(i)" [disabled]="pending() > 0">×</button>
+        }
+      </div>
+    }
+    <div class="ask-actions">
+      <button type="button" class="add" (click)="addQuestion()" [disabled]="files().length === 0 || pending() > 0">+ Add question</button>
+      <button type="submit" class="submit" [disabled]="files().length === 0 || pending() > 0">{{ questions().length > 1 ? 'Ask all' : 'Ask' }}</button>
+    </div>
+  </form>
+
+  <section class="chat">
+    @for (message of messages(); track $index) {
+      <div class="question">{{ message.question }}</div>
+
+      @if (message.answer) {
+        <div class="answer" [class.not-found]="!message.answer.found">
+          <p>{{ message.answer.answer }}</p>
+
+          @for (citation of message.answer.citations; track $index) {
+            <blockquote class="citation">
+              <p>“{{ citation.quote }}”</p>
+              <footer>
+                {{ citation.document }}
+                @if (citation.page !== null) {
+                  · <span [title]="citation.page_exact ? '' : 'Approximate page'">{{ citation.page_exact ? '' : '~' }}page {{ citation.page }}</span>
+                }
+                @if (citation.paragraph !== null) {
+                  · paragraph {{ citation.paragraph }}
+                }
+              </footer>
+            </blockquote>
+          }
+        </div>
+      } @else if (message.error) {
+        <div class="answer error">{{ message.error }}</div>
+      } @else {
+        <div class="answer thinking">Thinking...</div>
+      }
+    }
+  </section>
+</main>
