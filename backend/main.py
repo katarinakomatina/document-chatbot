@@ -159,14 +159,16 @@ Rules:
 - If the sources do not answer this exact question, set "found" to false and say in the answer that the documents do not contain it.
 - Write the answer in the same language and the same script (Latin or Cyrillic) as the question, even if the sources use a different script.
 - Do not put source numbers like [1] or quotes in the answer text. Quotes go only in "citations".
+- If the sources give different information or one document changes another (for example an annex), say which information applies and from when.
 - For every claim, add a citation with the source number and a quote.
-- A quote must be copied exactly, word for word, from the source. Keep it short (one or two sentences). Do not translate or change it.
+- A quote must be copied exactly, word for word, from the source. Keep it short (one or two sentences). Do not translate or change it. Do not include headings in the quote.
 Return only JSON in this format:
 {"found": true, "answer": "...", "citations": [{"source": 1, "quote": "..."}]}"""
 
 CHECK_INSTRUCTIONS = """You check an answer that was written from document quotes.
 Rules:
 - Keep only the parts of the answer that are directly supported by the quotes. Remove everything else.
+- Use the source texts only to understand the quotes, for example table headers or titles.
 - Do not add any new information.
 - Keep the same language and script as the answer.
 - If the quotes do not support the answer at all, or the answer does not answer the question, set "found" to false and say that the documents do not contain the answer.
@@ -256,6 +258,7 @@ def ask(request: AskRequest):
             yield json.dumps({"phase": "Checking quotes", "step": 2, **progress}) + "\n"
 
             citations = []
+            cited_sources = []
             for citation in result.get("citations", []):
                 number = citation.get("source")
                 quote = " ".join(str(citation.get("quote", "")).translate(NORMALIZE_QUOTE).split())
@@ -267,6 +270,8 @@ def ask(request: AskRequest):
                 if position == -1:
                     continue
                 word_index = source_text[:position].count(" ")
+                if source not in cited_sources:
+                    cited_sources.append(source)
                 citations.append({
                     "document": source["document"],
                     "page": source["page"],
@@ -286,10 +291,11 @@ def ask(request: AskRequest):
             yield json.dumps({"phase": "Checking answer", "step": 3, **progress}) + "\n"
 
             quotes_text = "\n".join(f"- {citation['quote']}" for citation in citations)
+            context_text = "\n\n".join(f"{source['document']}, page {source['page']}:\n{source['text']}" for source in cited_sources)
             check = client.responses.create(
                 model=CHAT_MODEL,
                 instructions=CHECK_INSTRUCTIONS,
-                input=f"Question: {question}\n\nAnswer: {result.get('answer', '')}\n\nQuotes:\n{quotes_text}\n\nAnswer in JSON.",
+                input=f"Question: {question}\n\nAnswer: {result.get('answer', '')}\n\nQuotes:\n{quotes_text}\n\nSource texts of the quotes:\n{context_text}\n\nAnswer in JSON.",
                 reasoning={"effort": "low"},
                 text={"format": {"type": "json_object"}},
             )
