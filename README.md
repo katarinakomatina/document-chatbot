@@ -68,7 +68,7 @@ Open http://localhost:4200 in the browser.
 ## How it works
 
 When documents are uploaded (done once):
-1. The text of a PDF is read page by page. The text of a Word file is always read from the Word file, paragraph by paragraph. If LibreOffice is installed, the Word file is also converted to PDF, but only to find the exact page of every paragraph. Tables in Word files are read row by row, and every value gets its column header (for example "Service: Website | Price: 800 €").
+1. The text of a PDF is read page by page. The text of a Word file is always read from the Word file, paragraph by paragraph. If LibreOffice is installed, the Word file is also converted to PDF, but only to find the exact page of every paragraph. Tables in Word files are read row by row, in the same order as in the document, with the cells of a row separated by " | " (for example "Website | 800 €"). The header row stays right above the other rows, so the AI sees which column is which.
 2. The text is split into chunks of 300 words with 50 words overlap, so a sentence is not lost between two chunks. A chunk never goes over two pages, so every chunk has its page.
 3. Every chunk gets an embedding (text turned into numbers that show its meaning). The file name is added to the chunk text for search, so a question can also find a document by its name.
 
@@ -108,7 +108,7 @@ I tested the program a lot and found different bugs (testing never really ends, 
 - A question in English got an answer in Serbian. Now the answer is in the language of the question.
 - The paragraph of a quote pointed to the heading above the sentence. Now it is the paragraph where most words of the quote are.
 - With LibreOffice, the text of a Cyrillic Word file came in the wrong order (numbers at the start of a line), because LibreOffice used another font for Cyrillic letters. Now the text is read from the Word file and the PDF is used only for the pages.
-- Tables in Word files were not read at all. Now every table row is read with its column headers.
+- Tables in Word files were not read at all. Now every table row is read, and a quote from a table shows the real cell values from the document.
 - The quote check removed quote marks and apostrophes, and the changed text was shown to the user (for example "dont" instead of "don't"). Now the changed text is used only to find the quote, and the original text from the document is shown.
 - If the second AI check did not return a valid answer, the first answer was shown anyway. Now the app says that the answer could not be verified.
 - Uploading a new version of a file deleted the old version before the new one was processed, so a failed upload lost the document. Now the old version is replaced only after the new one is ready.

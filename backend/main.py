@@ -124,21 +124,11 @@ def upload(files: list[UploadFile]):
 
                     if element.tag == qn("w:tbl"):
                         table = Table(element, document)
-                        header_cells = []
-                        for row_index, row in enumerate(table.rows):
+                        for row in table.rows:
                             row_cells = []
                             for cell in row.cells:
                                 row_cells.append(cell.text.strip())
-
-                            if row_index == 0:
-                                header_cells = row_cells
-                                blocks.append((row._tr.xml, " | ".join(row_cells)))
-                                continue
-
-                            row_parts = []
-                            for header, value in zip(header_cells, row_cells):
-                                row_parts.append(f"{header}: {value}")
-                            blocks.append((row._tr.xml, " | ".join(row_parts)))
+                            blocks.append((row._tr.xml, " | ".join(row_cells)))
 
                 for block_xml, block_text in blocks:
                     page_number += block_xml.count(PAGE_MARK)
@@ -197,6 +187,8 @@ def upload(files: list[UploadFile]):
             same_page_as_last_group = groups and groups[-1]["document"] == item["document"] and groups[-1]["page"] == item["page"]
             if same_page_as_last_group:
                 group = groups[-1]
+                if not item["page_exact"]:
+                    group["page_exact"] = False
             else:
                 group = {"document": item["document"], "page": item["page"], "page_exact": item["page_exact"], "words": [], "paragraphs": []}
                 groups.append(group)
