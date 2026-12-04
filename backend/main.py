@@ -16,6 +16,9 @@ from openai import OpenAI
 from pydantic import BaseModel
 from pypdf import PdfReader
 from docx import Document
+from docx.oxml.ns import qn
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 load_dotenv()
 client = OpenAI()
@@ -72,10 +75,6 @@ def upload(files: list[UploadFile]):
             yield json.dumps({"phase": f"Reading {name} ({file_number}/{len(uploaded)})", "step": 0}) + "\n"
             file_number += 1
 
-            for old_chunk in list(chunks):
-                if old_chunk["document"] == name:
-                    chunks.remove(old_chunk)
-
             is_pdf = name.lower().endswith(".pdf")
             is_docx = name.lower().endswith(".docx")
 
@@ -117,12 +116,35 @@ def upload(files: list[UploadFile]):
                 page_number = 1
                 paragraph_number = 0
 
-                for paragraph in document.paragraphs:
-                    paragraph_xml = paragraph._p.xml
-                    page_number += paragraph_xml.count(PAGE_MARK)
-                    page_number += paragraph_xml.count(PAGE_BREAK)
+                blocks = []
+                for element in document.element.body.iterchildren():
+                    if element.tag == qn("w:p"):
+                        paragraph = Paragraph(element, document)
+                        blocks.append((element.xml, paragraph.text))
 
-                    paragraph_text = paragraph.text.strip()
+                    if element.tag == qn("w:tbl"):
+                        table = Table(element, document)
+                        header_cells = []
+                        for row_index, row in enumerate(table.rows):
+                            row_cells = []
+                            for cell in row.cells:
+                                row_cells.append(cell.text.strip())
+
+                            if row_index == 0:
+                                header_cells = row_cells
+                                blocks.append((row._tr.xml, " | ".join(row_cells)))
+                                continue
+
+                            row_parts = []
+                            for header, value in zip(header_cells, row_cells):
+                                row_parts.append(f"{header}: {value}")
+                            blocks.append((row._tr.xml, " | ".join(row_parts)))
+
+                for block_xml, block_text in blocks:
+                    page_number += block_xml.count(PAGE_MARK)
+                    page_number += block_xml.count(PAGE_BREAK)
+
+                    paragraph_text = block_text.strip()
                     if paragraph_text == "":
                         continue
                     paragraph_number += 1
@@ -158,6 +180,7 @@ def upload(files: list[UploadFile]):
                         if item["document"] == name:
                             if item["page"] is None:
                                 item["page"] = previous_page
+                                item["page_exact"] = False
                             previous_page = item["page"]
 
             has_text = False
@@ -220,6 +243,14 @@ def upload(files: list[UploadFile]):
                 chunk["words"] = []
                 for word in re.findall(WORD_PATTERN, latin_text):
                     chunk["words"].append(word[:WORD_PREFIX])
+
+        uploaded_names = []
+        for name, data in uploaded:
+            uploaded_names.append(name)
+
+        for old_chunk in list(chunks):
+            if old_chunk["document"] in uploaded_names:
+                chunks.remove(old_chunk)
 
         chunks.extend(new_chunks)
 
@@ -385,13 +416,24 @@ def ask(request: AskRequest):
                     continue
 
                 source = sources[source_index - 1]
-                source_text = source["text"].translate(NORMALIZE_QUOTE)
-                position = source_text.find(quote)
+                original_text = source["text"]
+                normalized_text = ""
+                original_positions = []
+                for original_index, character in enumerate(original_text):
+                    for normalized_character in character.translate(NORMALIZE_QUOTE):
+                        normalized_text += normalized_character
+                        original_positions.append(original_index)
+
+                position = normalized_text.find(quote)
                 if position == -1:
                     continue
 
-                first_word_index = source_text[:position].count(" ")
-                quote_word_count = len(quote.split())
+                quote_start = original_positions[position]
+                quote_end = original_positions[position + len(quote) - 1] + 1
+                original_quote = original_text[quote_start:quote_end]
+
+                first_word_index = original_text[:quote_start].count(" ")
+                quote_word_count = len(original_quote.split())
                 quote_paragraphs = source["word_paragraphs"][first_word_index:first_word_index + quote_word_count]
                 most_common_paragraph = max(quote_paragraphs, key=quote_paragraphs.count)
 
@@ -403,7 +445,7 @@ def ask(request: AskRequest):
                     "page": source["page"],
                     "page_exact": source["page_exact"],
                     "paragraph": most_common_paragraph,
-                    "quote": quote,
+                    "quote": original_quote,
                 })
 
             if not result.get("found"):
@@ -418,31 +460,4 @@ def ask(request: AskRequest):
 
             quotes_text = ""
             for citation in citations:
-                quotes_text += f"- {citation['quote']}\n"
-
-            context_text = ""
-            for source in cited_sources:
-                context_text += f"{source['document']}, page {source['page']}:\n{source['text']}\n\n"
-
-            check = client.responses.create(
-                model=CHAT_MODEL,
-                instructions=CHECK_INSTRUCTIONS,
-                input=f"Question: {question}\n\nAnswer: {result.get('answer', '')}\n\nQuotes:\n{quotes_text}\nSource texts of the quotes:\n{context_text}Answer in JSON.",
-                reasoning={"effort": "low"},
-                text={"format": {"type": "json_object"}},
-            )
-
-            try:
-                checked = json.loads(check.output_text)
-            except json.JSONDecodeError:
-                checked = {"found": True, "answer": result.get("answer", "")}
-
-            if not checked.get("found"):
-                answers.append({"question": question, "found": False, "answer": checked.get("answer", ""), "citations": []})
-                continue
-
-            answers.append({"question": question, "found": True, "answer": checked.get("answer", ""), "citations": citations})
-
-        yield json.dumps({"done": True, "answers": answers}) + "\n"
-
-    return StreamingResponse(run(), media_type="application/x-ndjson")
+                quotes_text
