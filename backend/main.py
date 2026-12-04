@@ -244,7 +244,7 @@ def ask(request: AskRequest):
             response = client.responses.create(
                 model=CHAT_MODEL,
                 instructions=ANSWER_INSTRUCTIONS,
-                input=f"Sources:\n{sources_text}Question: {question}\n\nThe question is written in {script} script, so write the answer in {script} script. Answer in JSON.",
+                input=f"Sources:\n{sources_text}Question: {question}\n\nWrite the answer in the same language as the question, in {script} script. Answer in JSON.",
                 reasoning={"effort": "low"},
                 text={"format": {"type": "json_object"}},
             )
@@ -270,13 +270,14 @@ def ask(request: AskRequest):
                 if position == -1:
                     continue
                 word_index = source_text[:position].count(" ")
+                quote_paragraphs = source["word_paragraphs"][word_index:word_index + len(quote.split())]
                 if source not in cited_sources:
                     cited_sources.append(source)
                 citations.append({
                     "document": source["document"],
                     "page": source["page"],
                     "page_exact": source["page_exact"],
-                    "paragraph": source["word_paragraphs"][word_index],
+                    "paragraph": max(quote_paragraphs, key=quote_paragraphs.count),
                     "quote": quote,
                 })
 
