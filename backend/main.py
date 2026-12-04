@@ -1,4 +1,5 @@
 import io
+import json
 import math
 import os
 import re
@@ -22,6 +23,7 @@ chunks = []
 CHUNK_WORDS = 300
 OVERLAP_WORDS = 50
 EMBEDDING_MODEL = "text-embedding-3-small"
+CHAT_MODEL = "gpt-6-luna"
 TOP_K = 5
 MEANING_WEIGHT = 0.5
 
@@ -108,9 +110,8 @@ def upload(files: list[UploadFile]):
                 "document": group["document"],
                 "page": group["page"],
                 "page_exact": group["page_exact"],
-                "paragraph_from": group["paragraphs"][start],
-                "paragraph_to": group["paragraphs"][min(end, len(group["words"])) - 1],
                 "text": " ".join(group["words"][start:end]),
+                "word_paragraphs": group["paragraphs"][start:end],
             })
             if end >= len(group["words"]):
                 break
@@ -127,10 +128,22 @@ def upload(files: list[UploadFile]):
     return {"files": [file.filename for file in files], "chunks_added": len(new_chunks), "chunks_total": len(chunks)}
 
 
-@app.get("/search")
-def search(question: str):
+INSTRUCTIONS = """You answer questions using only the numbered sources below.
+Rules:
+- Use only information from the sources. Never use your own knowledge.
+- If the sources do not contain the answer, set "found" to false and say in the answer that the documents do not contain it.
+- Write the answer in the same language and the same script (Latin or Cyrillic) as the question, even if the sources use a different script.
+- Do not put source numbers like [1] or quotes in the answer text. Quotes go only in "citations".
+- For every claim, add a citation with the source number and a quote.
+- A quote must be copied exactly, word for word, from the source. Keep it short (one or two sentences). Do not translate or change it.
+Return only JSON in this format:
+{"found": true, "answer": "...", "citations": [{"source": 1, "quote": "..."}]}"""
+
+
+@app.get("/ask")
+def ask(question: str):
     if not chunks:
-        return []
+        return {"found": False, "answer": "No documents uploaded yet.", "citations": []}
 
     question_embedding = client.embeddings.create(model=EMBEDDING_MODEL, input=[question]).data[0].embedding
     question_words = set(re.findall(r"\w+", question.lower().translate(TO_LATIN)))
@@ -162,17 +175,52 @@ def search(question: str):
     for chunk, meaning, keyword in zip(chunks, meaning_scores, keyword_scores):
         meaning_normalized = (meaning - lowest_meaning) / (highest_meaning - lowest_meaning) if highest_meaning > lowest_meaning else 0
         keyword_normalized = keyword / highest_keyword if highest_keyword > 0 else 0
-        results.append({
-            "document": chunk["document"],
-            "page": chunk["page"],
-            "page_exact": chunk["page_exact"],
-            "paragraph_from": chunk["paragraph_from"],
-            "paragraph_to": chunk["paragraph_to"],
-            "meaning_score": round(meaning_normalized, 3),
-            "keyword_score": round(keyword_normalized, 3),
-            "score": round(MEANING_WEIGHT * meaning_normalized + (1 - MEANING_WEIGHT) * keyword_normalized, 3),
-            "text": chunk["text"],
-        })
+        results.append({"chunk": chunk, "score": MEANING_WEIGHT * meaning_normalized + (1 - MEANING_WEIGHT) * keyword_normalized})
 
     results.sort(key=lambda result: result["score"], reverse=True)
-    return results[:TOP_K]
+    sources = [result["chunk"] for result in results[:TOP_K]]
+
+    sources_text = ""
+    number = 1
+    for source in sources:
+        sources_text += f"[{number}] {source['document']}, page {source['page']}:\n{source['text']}\n\n"
+        number += 1
+
+    script = "Cyrillic" if re.search(r"[\u0400-\u04FF]", question) else "Latin"
+
+    response = client.responses.create(
+        model=CHAT_MODEL,
+        instructions=INSTRUCTIONS,
+        input=f"Sources:\n{sources_text}Question: {question}\n\nThe question is written in {script} script, so write the answer in {script} script. Answer in JSON.",
+        reasoning={"effort": "low"},
+        text={"format": {"type": "json_object"}},
+    )
+
+    try:
+        result = json.loads(response.output_text)
+    except json.JSONDecodeError:
+        return {"found": False, "answer": "The answer could not be read. Please try again.", "citations": []}
+
+    citations = []
+    for citation in result.get("citations", []):
+        number = citation.get("source")
+        quote = " ".join(str(citation.get("quote", "")).split())
+        if not isinstance(number, int) or number < 1 or number > len(sources) or quote == "":
+            continue
+        source = sources[number - 1]
+        position = source["text"].find(quote)
+        if position == -1:
+            continue
+        word_index = source["text"][:position].count(" ")
+        citations.append({
+            "document": source["document"],
+            "page": source["page"],
+            "page_exact": source["page_exact"],
+            "paragraph": source["word_paragraphs"][word_index],
+            "quote": quote,
+        })
+
+    if result.get("found") and not citations:
+        return {"found": False, "answer": "I could not find a reliable answer with an exact quote in the uploaded documents.", "citations": []}
+
+    return {"found": bool(result.get("found")) and len(citations) > 0, "answer": result.get("answer", ""), "citations": citations}
