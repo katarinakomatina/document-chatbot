@@ -79,11 +79,6 @@ header p {
   color: #6b7280;
 }
 
-.thinking {
-  color: #9ca3af;
-  font-style: italic;
-}
-
 .citation {
   margin: 12px 0 0;
   padding: 10px 12px;
@@ -167,4 +162,48 @@ header p {
 .ask input:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal {
+  background: white;
+  border-radius: 16px;
+  padding: 32px 40px;
+  width: 340px;
+  text-align: center;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+}
+
+.modal h2 {
+  margin: 16px 0 8px;
+  font-size: 18px;
+}
+
+.modal p {
+  margin: 0;
+  color: #4f46e5;
+}
+
+.spinner {
+  width: 40px;
+  height: 40px;
+  margin: 0 auto;
+  border: 4px solid #e0e7ff;
+  border-top-color: #4f46e5;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }

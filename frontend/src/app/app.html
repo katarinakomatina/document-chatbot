@@ -5,9 +5,9 @@
   </header>
 
   <section class="upload">
-    <label class="upload-button" [class.disabled]="uploading()">
-      {{ uploading() ? 'Uploading...' : 'Upload documents' }}
-      <input type="file" accept=".pdf,.docx" multiple hidden [disabled]="uploading()" (change)="upload($event)" />
+    <label class="upload-button" [class.disabled]="uploadPhase() !== ''">
+      Upload documents
+      <input type="file" accept=".pdf,.docx" multiple hidden [disabled]="uploadPhase() !== ''" (change)="upload($event)" />
     </label>
 
     @if (uploadError()) {
@@ -20,7 +20,7 @@
           <li>📄 {{ file }}</li>
         }
       </ul>
-    } @else {
+    } @else if (!uploadPhase()) {
       <p class="hint">No documents uploaded yet.</p>
     }
   </section>
@@ -32,47 +32,55 @@
           [value]="question"
           (input)="updateQuestion(i, $any($event.target).value)"
           placeholder="Ask a question about your documents..."
-          [disabled]="files().length === 0 || pending() > 0"
+          [disabled]="files().length === 0 || askPhase() !== ''"
         />
         @if (questions().length > 1) {
-          <button type="button" class="remove" (click)="removeQuestion(i)" [disabled]="pending() > 0">×</button>
+          <button type="button" class="remove" (click)="removeQuestion(i)" [disabled]="askPhase() !== ''">×</button>
         }
       </div>
     }
     <div class="ask-actions">
-      <button type="button" class="add" (click)="addQuestion()" [disabled]="files().length === 0 || pending() > 0">+ Add question</button>
-      <button type="submit" class="submit" [disabled]="files().length === 0 || pending() > 0">{{ questions().length > 1 ? 'Ask all' : 'Ask' }}</button>
+      <button type="button" class="add" (click)="addQuestion()" [disabled]="files().length === 0 || askPhase() !== ''">+ Add question</button>
+      <button type="submit" class="submit" [disabled]="files().length === 0 || askPhase() !== ''">{{ questions().length > 1 ? 'Ask all' : 'Ask' }}</button>
     </div>
+
+    @if (askError()) {
+      <p class="error">{{ askError() }}</p>
+    }
   </form>
 
   <section class="chat">
-    @for (message of messages(); track $index) {
-      <div class="question">{{ message.question }}</div>
+    @for (answer of answers(); track $index) {
+      <div class="question">{{ answer.question }}</div>
 
-      @if (message.answer) {
-        <div class="answer" [class.not-found]="!message.answer.found">
-          <p>{{ message.answer.answer }}</p>
+      <div class="answer" [class.not-found]="!answer.found">
+        <p>{{ answer.answer }}</p>
 
-          @for (citation of message.answer.citations; track $index) {
-            <blockquote class="citation">
-              <p>“{{ citation.quote }}”</p>
-              <footer>
-                {{ citation.document }}
-                @if (citation.page !== null) {
-                  · <span [title]="citation.page_exact ? '' : 'Approximate page'">{{ citation.page_exact ? '' : '~' }}page {{ citation.page }}</span>
-                }
-                @if (citation.paragraph !== null) {
-                  · paragraph {{ citation.paragraph }}
-                }
-              </footer>
-            </blockquote>
-          }
-        </div>
-      } @else if (message.error) {
-        <div class="answer error">{{ message.error }}</div>
-      } @else {
-        <div class="answer thinking">Thinking...</div>
-      }
+        @for (citation of answer.citations; track $index) {
+          <blockquote class="citation">
+            <p>“{{ citation.quote }}”</p>
+            <footer>
+              {{ citation.document }}
+              @if (citation.page !== null) {
+                · <span [title]="citation.page_exact ? '' : 'Approximate page'">{{ citation.page_exact ? '' : '~' }}page {{ citation.page }}</span>
+              }
+              @if (citation.paragraph !== null) {
+                · paragraph {{ citation.paragraph }}
+              }
+            </footer>
+          </blockquote>
+        }
+      </div>
     }
   </section>
+
+  @if (uploadPhase() || askPhase()) {
+    <div class="overlay">
+      <div class="modal">
+        <div class="spinner"></div>
+        <h2>{{ uploadPhase() ? 'Processing documents' : 'Answering questions' }}</h2>
+        <p>{{ uploadPhase() || askPhase() }}...</p>
+      </div>
+    </div>
+  }
 </main>

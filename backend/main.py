@@ -10,7 +10,9 @@ import tempfile
 from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from openai import OpenAI
+from pydantic import BaseModel
 from pypdf import PdfReader
 from docx import Document
 
@@ -36,7 +38,10 @@ TO_LATIN = str.maketrans({
     "č": "c", "ć": "c", "š": "s", "ž": "z", "đ": "dj",
 })
 
-NO_QUOTE_MARKS = str.maketrans("", "", "\"'“”„‟«»‘’‚`")
+NORMALIZE_QUOTE = str.maketrans({
+    "\"": None, "'": None, "“": None, "”": None, "„": None, "‟": None, "«": None, "»": None, "‘": None, "’": None, "‚": None, "`": None,
+    "…": "...", "–": "-", "—": "-",
+})
 
 soffice = shutil.which("soffice") or shutil.which("libreoffice")
 if soffice is None and os.path.exists(r"C:\Program Files\LibreOffice\program\soffice.exe"):
@@ -45,94 +50,103 @@ if soffice is None and os.path.exists(r"C:\Program Files\LibreOffice\program\sof
 
 @app.post("/upload")
 def upload(files: list[UploadFile]):
-    pages = []
+    uploaded = [(file.filename, file.file.read()) for file in files]
 
-    for file in files:
-        name = file.filename
-        data = file.file.read()
+    def run():
+        pages = []
+        file_number = 1
 
-        for chunk in list(chunks):
-            if chunk["document"] == name:
-                chunks.remove(chunk)
-        pdf_data = None
+        for name, data in uploaded:
+            yield json.dumps({"phase": f"Reading {name} ({file_number}/{len(uploaded)})"}) + "\n"
+            file_number += 1
 
-        if name.lower().endswith(".pdf"):
-            pdf_data = data
+            for chunk in list(chunks):
+                if chunk["document"] == name:
+                    chunks.remove(chunk)
+            pdf_data = None
 
-        elif name.lower().endswith(".docx") and soffice is not None:
-            with tempfile.TemporaryDirectory() as folder:
-                docx_path = os.path.join(folder, "input.docx")
-                with open(docx_path, "wb") as f:
-                    f.write(data)
-                subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", folder, docx_path], timeout=120)
-                pdf_path = os.path.join(folder, "input.pdf")
-                if os.path.exists(pdf_path):
-                    with open(pdf_path, "rb") as f:
-                        pdf_data = f.read()
+            if name.lower().endswith(".pdf"):
+                pdf_data = data
 
-        if pdf_data is not None:
-            reader = PdfReader(io.BytesIO(pdf_data))
-            page_number = 1
-            for page in reader.pages:
-                text = page.extract_text() or ""
-                pages.append({"document": name, "page": page_number, "page_exact": True, "paragraph": None, "text": text})
-                page_number += 1
+            elif name.lower().endswith(".docx") and soffice is not None:
+                with tempfile.TemporaryDirectory() as folder:
+                    docx_path = os.path.join(folder, "input.docx")
+                    with open(docx_path, "wb") as f:
+                        f.write(data)
+                    subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", folder, docx_path], timeout=120)
+                    pdf_path = os.path.join(folder, "input.pdf")
+                    if os.path.exists(pdf_path):
+                        with open(pdf_path, "rb") as f:
+                            pdf_data = f.read()
 
-        elif name.lower().endswith(".docx"):
-            doc = Document(io.BytesIO(data))
-            full_xml = doc.element.xml
-            has_page_marks = "<w:lastRenderedPageBreak" in full_xml or '<w:br w:type="page"' in full_xml
-            page_number = 1
-            paragraph_number = 0
-            for paragraph in doc.paragraphs:
-                xml = paragraph._p.xml
-                page_number += xml.count("<w:lastRenderedPageBreak") + xml.count('<w:br w:type="page"')
-                text = paragraph.text.strip()
-                if text == "":
-                    continue
-                paragraph_number += 1
-                page = page_number if has_page_marks else None
-                pages.append({"document": name, "page": page, "page_exact": False, "paragraph": paragraph_number, "text": text})
+            if pdf_data is not None:
+                reader = PdfReader(io.BytesIO(pdf_data))
+                page_number = 1
+                for page in reader.pages:
+                    text = page.extract_text() or ""
+                    pages.append({"document": name, "page": page_number, "page_exact": True, "paragraph": None, "text": text})
+                    page_number += 1
 
-    groups = []
-    for item in pages:
-        if groups and groups[-1]["document"] == item["document"] and groups[-1]["page"] == item["page"]:
-            group = groups[-1]
-        else:
-            group = {"document": item["document"], "page": item["page"], "page_exact": item["page_exact"], "words": [], "paragraphs": []}
-            groups.append(group)
-        for word in item["text"].split():
-            group["words"].append(word)
-            group["paragraphs"].append(item["paragraph"])
+            elif name.lower().endswith(".docx"):
+                doc = Document(io.BytesIO(data))
+                full_xml = doc.element.xml
+                has_page_marks = "<w:lastRenderedPageBreak" in full_xml or '<w:br w:type="page"' in full_xml
+                page_number = 1
+                paragraph_number = 0
+                for paragraph in doc.paragraphs:
+                    xml = paragraph._p.xml
+                    page_number += xml.count("<w:lastRenderedPageBreak") + xml.count('<w:br w:type="page"')
+                    text = paragraph.text.strip()
+                    if text == "":
+                        continue
+                    paragraph_number += 1
+                    page = page_number if has_page_marks else None
+                    pages.append({"document": name, "page": page, "page_exact": False, "paragraph": paragraph_number, "text": text})
 
-    new_chunks = []
-    for group in groups:
-        start = 0
-        while start < len(group["words"]):
-            end = start + CHUNK_WORDS
-            new_chunks.append({
-                "document": group["document"],
-                "page": group["page"],
-                "page_exact": group["page_exact"],
-                "text": " ".join(group["words"][start:end]),
-                "word_paragraphs": group["paragraphs"][start:end],
-            })
-            if end >= len(group["words"]):
-                break
-            start = end - OVERLAP_WORDS
+        yield json.dumps({"phase": "Splitting text into chunks"}) + "\n"
 
-    for start in range(0, len(new_chunks), 100):
-        batch = new_chunks[start:start + 100]
-        response = client.embeddings.create(model=EMBEDDING_MODEL, input=[chunk["text"] for chunk in batch])
-        for chunk, item in zip(batch, response.data):
-            chunk["embedding"] = item.embedding
-            chunk["words"] = re.findall(r"\w+", chunk["text"].lower().translate(TO_LATIN))
+        groups = []
+        for item in pages:
+            if groups and groups[-1]["document"] == item["document"] and groups[-1]["page"] == item["page"]:
+                group = groups[-1]
+            else:
+                group = {"document": item["document"], "page": item["page"], "page_exact": item["page_exact"], "words": [], "paragraphs": []}
+                groups.append(group)
+            for word in item["text"].split():
+                group["words"].append(word)
+                group["paragraphs"].append(item["paragraph"])
 
-    chunks.extend(new_chunks)
-    return {"files": [file.filename for file in files], "chunks_added": len(new_chunks), "chunks_total": len(chunks)}
+        new_chunks = []
+        for group in groups:
+            start = 0
+            while start < len(group["words"]):
+                end = start + CHUNK_WORDS
+                new_chunks.append({
+                    "document": group["document"],
+                    "page": group["page"],
+                    "page_exact": group["page_exact"],
+                    "text": " ".join(group["words"][start:end]),
+                    "word_paragraphs": group["paragraphs"][start:end],
+                })
+                if end >= len(group["words"]):
+                    break
+                start = end - OVERLAP_WORDS
+
+        for start in range(0, len(new_chunks), 100):
+            yield json.dumps({"phase": f"Indexing chunks ({min(start + 100, len(new_chunks))}/{len(new_chunks)})"}) + "\n"
+            batch = new_chunks[start:start + 100]
+            response = client.embeddings.create(model=EMBEDDING_MODEL, input=[chunk["text"] for chunk in batch])
+            for chunk, item in zip(batch, response.data):
+                chunk["embedding"] = item.embedding
+                chunk["words"] = re.findall(r"\w+", chunk["text"].lower().translate(TO_LATIN))
+
+        chunks.extend(new_chunks)
+        yield json.dumps({"done": True, "files": [name for name, data in uploaded], "chunks_added": len(new_chunks), "chunks_total": len(chunks)}) + "\n"
+
+    return StreamingResponse(run(), media_type="application/x-ndjson")
 
 
-INSTRUCTIONS = """You answer questions using only the numbered sources below.
+ANSWER_INSTRUCTIONS = """You answer questions using only the numbered sources below.
 Rules:
 - Use only information from the sources. Never use your own knowledge.
 - If the sources do not contain the answer, set "found" to false and say in the answer that the documents do not contain it.
@@ -143,89 +157,147 @@ Rules:
 Return only JSON in this format:
 {"found": true, "answer": "...", "citations": [{"source": 1, "quote": "..."}]}"""
 
+CHECK_INSTRUCTIONS = """You check an answer that was written from document quotes.
+Rules:
+- Keep only the parts of the answer that are directly supported by the quotes. Remove everything else.
+- Do not add any new information.
+- Keep the same language and script as the answer.
+- If the quotes do not support the answer at all, set "found" to false and say that the documents do not contain the answer.
+Return only JSON in this format:
+{"found": true, "answer": "..."}"""
 
-@app.get("/ask")
-def ask(question: str):
-    if not chunks:
-        return {"found": False, "answer": "No documents uploaded yet.", "citations": []}
 
-    question_embedding = client.embeddings.create(model=EMBEDDING_MODEL, input=[question]).data[0].embedding
-    question_words = set(re.findall(r"\w+", question.lower().translate(TO_LATIN)))
+class AskRequest(BaseModel):
+    questions: list[str]
 
-    average_length = sum(len(chunk["words"]) for chunk in chunks) / len(chunks)
-    document_frequency = {}
-    for word in question_words:
-        document_frequency[word] = sum(1 for chunk in chunks if word in chunk["words"])
 
-    meaning_scores = []
-    keyword_scores = []
-    for chunk in chunks:
-        meaning_scores.append(sum(a * b for a, b in zip(question_embedding, chunk["embedding"])))
+@app.post("/ask")
+def ask(request: AskRequest):
+    def run():
+        answers = []
+        question_number = 1
 
-        keyword_score = 0
-        for word in question_words:
-            count = chunk["words"].count(word)
-            if count == 0:
+        for question in request.questions:
+            prefix = f"Question {question_number}/{len(request.questions)}: " if len(request.questions) > 1 else ""
+            question_number += 1
+
+            if not chunks:
+                answers.append({"question": question, "found": False, "answer": "No documents uploaded yet.", "citations": []})
                 continue
-            idf = math.log(1 + (len(chunks) - document_frequency[word] + 0.5) / (document_frequency[word] + 0.5))
-            keyword_score += idf * count * 2.5 / (count + 1.5 * (0.25 + 0.75 * len(chunk["words"]) / average_length))
-        keyword_scores.append(keyword_score)
 
-    lowest_meaning = min(meaning_scores)
-    highest_meaning = max(meaning_scores)
-    highest_keyword = max(keyword_scores)
+            yield json.dumps({"phase": prefix + "Searching documents"}) + "\n"
 
-    results = []
-    for chunk, meaning, keyword in zip(chunks, meaning_scores, keyword_scores):
-        meaning_normalized = (meaning - lowest_meaning) / (highest_meaning - lowest_meaning) if highest_meaning > lowest_meaning else 0
-        keyword_normalized = keyword / highest_keyword if highest_keyword > 0 else 0
-        results.append({"chunk": chunk, "score": MEANING_WEIGHT * meaning_normalized + (1 - MEANING_WEIGHT) * keyword_normalized})
+            question_embedding = client.embeddings.create(model=EMBEDDING_MODEL, input=[question]).data[0].embedding
+            question_words = set(re.findall(r"\w+", question.lower().translate(TO_LATIN)))
 
-    results.sort(key=lambda result: result["score"], reverse=True)
-    sources = [result["chunk"] for result in results[:TOP_K]]
+            average_length = sum(len(chunk["words"]) for chunk in chunks) / len(chunks)
+            document_frequency = {}
+            for word in question_words:
+                document_frequency[word] = sum(1 for chunk in chunks if word in chunk["words"])
 
-    sources_text = ""
-    number = 1
-    for source in sources:
-        sources_text += f"[{number}] {source['document']}, page {source['page']}:\n{source['text']}\n\n"
-        number += 1
+            meaning_scores = []
+            keyword_scores = []
+            for chunk in chunks:
+                meaning_scores.append(sum(a * b for a, b in zip(question_embedding, chunk["embedding"])))
 
-    script = "Cyrillic" if re.search(r"[\u0400-\u04FF]", question) else "Latin"
+                keyword_score = 0
+                for word in question_words:
+                    count = chunk["words"].count(word)
+                    if count == 0:
+                        continue
+                    idf = math.log(1 + (len(chunks) - document_frequency[word] + 0.5) / (document_frequency[word] + 0.5))
+                    keyword_score += idf * count * 2.5 / (count + 1.5 * (0.25 + 0.75 * len(chunk["words"]) / average_length))
+                keyword_scores.append(keyword_score)
 
-    response = client.responses.create(
-        model=CHAT_MODEL,
-        instructions=INSTRUCTIONS,
-        input=f"Sources:\n{sources_text}Question: {question}\n\nThe question is written in {script} script, so write the answer in {script} script. Answer in JSON.",
-        reasoning={"effort": "low"},
-        text={"format": {"type": "json_object"}},
-    )
+            lowest_meaning = min(meaning_scores)
+            highest_meaning = max(meaning_scores)
+            highest_keyword = max(keyword_scores)
 
-    try:
-        result = json.loads(response.output_text)
-    except json.JSONDecodeError:
-        return {"found": False, "answer": "The answer could not be read. Please try again.", "citations": []}
+            results = []
+            for chunk, meaning, keyword in zip(chunks, meaning_scores, keyword_scores):
+                meaning_normalized = (meaning - lowest_meaning) / (highest_meaning - lowest_meaning) if highest_meaning > lowest_meaning else 0
+                keyword_normalized = keyword / highest_keyword if highest_keyword > 0 else 0
+                results.append({"chunk": chunk, "score": MEANING_WEIGHT * meaning_normalized + (1 - MEANING_WEIGHT) * keyword_normalized})
 
-    citations = []
-    for citation in result.get("citations", []):
-        number = citation.get("source")
-        quote = " ".join(str(citation.get("quote", "")).translate(NO_QUOTE_MARKS).split())
-        if not isinstance(number, int) or number < 1 or number > len(sources) or quote == "":
-            continue
-        source = sources[number - 1]
-        source_text = source["text"].translate(NO_QUOTE_MARKS)
-        position = source_text.find(quote)
-        if position == -1:
-            continue
-        word_index = source_text[:position].count(" ")
-        citations.append({
-            "document": source["document"],
-            "page": source["page"],
-            "page_exact": source["page_exact"],
-            "paragraph": source["word_paragraphs"][word_index],
-            "quote": quote,
-        })
+            results.sort(key=lambda result: result["score"], reverse=True)
+            sources = [result["chunk"] for result in results[:TOP_K]]
 
-    if result.get("found") and not citations:
-        return {"found": False, "answer": "I could not find a reliable answer with an exact quote in the uploaded documents.", "citations": []}
+            sources_text = ""
+            number = 1
+            for source in sources:
+                sources_text += f"[{number}] {source['document']}, page {source['page']}:\n{source['text']}\n\n"
+                number += 1
 
-    return {"found": bool(result.get("found")) and len(citations) > 0, "answer": result.get("answer", ""), "citations": citations}
+            script = "Cyrillic" if re.search(r"[\u0400-\u04FF]", question) else "Latin"
+
+            yield json.dumps({"phase": prefix + "Writing answer"}) + "\n"
+
+            response = client.responses.create(
+                model=CHAT_MODEL,
+                instructions=ANSWER_INSTRUCTIONS,
+                input=f"Sources:\n{sources_text}Question: {question}\n\nThe question is written in {script} script, so write the answer in {script} script. Answer in JSON.",
+                reasoning={"effort": "low"},
+                text={"format": {"type": "json_object"}},
+            )
+
+            try:
+                result = json.loads(response.output_text)
+            except json.JSONDecodeError:
+                answers.append({"question": question, "found": False, "answer": "The answer could not be read. Please try again.", "citations": []})
+                continue
+
+            yield json.dumps({"phase": prefix + "Checking quotes"}) + "\n"
+
+            citations = []
+            for citation in result.get("citations", []):
+                number = citation.get("source")
+                quote = " ".join(str(citation.get("quote", "")).translate(NORMALIZE_QUOTE).split())
+                if not isinstance(number, int) or number < 1 or number > len(sources) or quote == "":
+                    continue
+                source = sources[number - 1]
+                source_text = source["text"].translate(NORMALIZE_QUOTE)
+                position = source_text.find(quote)
+                if position == -1:
+                    continue
+                word_index = source_text[:position].count(" ")
+                citations.append({
+                    "document": source["document"],
+                    "page": source["page"],
+                    "page_exact": source["page_exact"],
+                    "paragraph": source["word_paragraphs"][word_index],
+                    "quote": quote,
+                })
+
+            if not result.get("found"):
+                answers.append({"question": question, "found": False, "answer": result.get("answer", ""), "citations": []})
+                continue
+
+            if not citations:
+                answers.append({"question": question, "found": False, "answer": "I could not find a reliable answer with an exact quote in the uploaded documents.", "citations": []})
+                continue
+
+            yield json.dumps({"phase": prefix + "Checking answer"}) + "\n"
+
+            quotes_text = "\n".join(f"- {citation['quote']}" for citation in citations)
+            check = client.responses.create(
+                model=CHAT_MODEL,
+                instructions=CHECK_INSTRUCTIONS,
+                input=f"Question: {question}\n\nAnswer: {result.get('answer', '')}\n\nQuotes:\n{quotes_text}\n\nAnswer in JSON.",
+                reasoning={"effort": "low"},
+                text={"format": {"type": "json_object"}},
+            )
+
+            try:
+                checked = json.loads(check.output_text)
+            except json.JSONDecodeError:
+                checked = {"found": True, "answer": result.get("answer", "")}
+
+            if not checked.get("found"):
+                answers.append({"question": question, "found": False, "answer": checked.get("answer", ""), "citations": []})
+                continue
+
+            answers.append({"question": question, "found": True, "answer": checked.get("answer", ""), "citations": citations})
+
+        yield json.dumps({"done": True, "answers": answers}) + "\n"
+
+    return StreamingResponse(run(), media_type="application/x-ndjson")

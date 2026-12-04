@@ -1,5 +1,5 @@
 import { Component, inject, signal } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpDownloadProgressEvent, HttpEvent, HttpEventType } from '@angular/common/http';
 
 interface Citation {
   document: string;
@@ -10,15 +10,10 @@ interface Citation {
 }
 
 interface Answer {
+  question: string;
   found: boolean;
   answer: string;
   citations: Citation[];
-}
-
-interface Message {
-  question: string;
-  answer?: Answer;
-  error?: string;
 }
 
 const API_URL = 'http://127.0.0.1:8000';
@@ -33,11 +28,18 @@ export class App {
   private http = inject(HttpClient);
 
   protected files = signal<string[]>([]);
-  protected uploading = signal(false);
+  protected uploadPhase = signal('');
   protected uploadError = signal('');
-  protected messages = signal<Message[]>([]);
   protected questions = signal<string[]>(['']);
-  protected pending = signal(0);
+  protected askPhase = signal('');
+  protected askError = signal('');
+  protected answers = signal<Answer[]>([]);
+
+  private lastLine(event: HttpEvent<string>) {
+    const text = event.type === HttpEventType.Response ? (event.body ?? '') : ((event as HttpDownloadProgressEvent).partialText ?? '');
+    const lines = text.split('\n').slice(0, -1);
+    return lines.length > 0 ? JSON.parse(lines[lines.length - 1]) : null;
+  }
 
   protected upload(event: Event) {
     const input = event.target as HTMLInputElement;
@@ -49,20 +51,28 @@ export class App {
     for (const file of Array.from(input.files)) {
       formData.append('files', file);
     }
+    input.value = '';
 
-    this.uploading.set(true);
+    this.uploadPhase.set('Uploading files');
     this.uploadError.set('');
 
-    this.http.post<{ files: string[] }>(`${API_URL}/upload`, formData).subscribe({
-      next: (result) => {
-        this.files.update((files) => [...files.filter((file) => !result.files.includes(file)), ...result.files]);
-        this.uploading.set(false);
-        input.value = '';
+    this.http.post(`${API_URL}/upload`, formData, { observe: 'events', reportProgress: true, responseType: 'text' }).subscribe({
+      next: (httpEvent) => {
+        if (httpEvent.type === HttpEventType.DownloadProgress) {
+          const line = this.lastLine(httpEvent);
+          if (line?.phase) {
+            this.uploadPhase.set(line.phase);
+          }
+        }
+        if (httpEvent.type === HttpEventType.Response) {
+          const line = this.lastLine(httpEvent);
+          this.files.update((files) => [...files.filter((file) => !line.files.includes(file)), ...line.files]);
+          this.uploadPhase.set('');
+        }
       },
       error: () => {
         this.uploadError.set('Upload failed. Is the backend running?');
-        this.uploading.set(false);
-        input.value = '';
+        this.uploadPhase.set('');
       },
     });
   }
@@ -83,29 +93,32 @@ export class App {
     const questions = this.questions()
       .map((question) => question.trim())
       .filter((question) => question !== '');
-    if (questions.length === 0 || this.pending() > 0) {
+    if (questions.length === 0 || this.askPhase() !== '') {
       return;
     }
 
-    this.questions.set(['']);
+    this.askPhase.set('Sending questions');
+    this.askError.set('');
 
-    for (const question of questions) {
-      const index = this.messages().length;
-      this.messages.update((messages) => [...messages, { question }]);
-      this.pending.update((count) => count + 1);
-
-      this.http.get<Answer>(`${API_URL}/ask`, { params: { question } }).subscribe({
-        next: (answer) => {
-          this.messages.update((messages) => messages.map((message, i) => (i === index ? { ...message, answer } : message)));
-          this.pending.update((count) => count - 1);
-        },
-        error: () => {
-          this.messages.update((messages) =>
-            messages.map((message, i) => (i === index ? { ...message, error: 'Something went wrong. Please try again.' } : message)),
-          );
-          this.pending.update((count) => count - 1);
-        },
-      });
-    }
+    this.http.post(`${API_URL}/ask`, { questions }, { observe: 'events', reportProgress: true, responseType: 'text' }).subscribe({
+      next: (httpEvent) => {
+        if (httpEvent.type === HttpEventType.DownloadProgress) {
+          const line = this.lastLine(httpEvent);
+          if (line?.phase) {
+            this.askPhase.set(line.phase);
+          }
+        }
+        if (httpEvent.type === HttpEventType.Response) {
+          const line = this.lastLine(httpEvent);
+          this.answers.update((answers) => [...answers, ...line.answers]);
+          this.questions.set(['']);
+          this.askPhase.set('');
+        }
+      },
+      error: () => {
+        this.askError.set('Something went wrong. Please try again.');
+        this.askPhase.set('');
+      },
+    });
   }
 }
