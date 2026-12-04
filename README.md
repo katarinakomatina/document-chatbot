@@ -2,7 +2,7 @@
 
 Document Chatbot is a mini project that analyzes PDF or DOCX documents that the user uploads and answers the user's questions about them. The user can upload one or more documents and ask one or more questions at once. Every answer has a citation: the document, the page and the exact text that confirms the answer.
 
-Live demo: https://docs-qa-bot.vercel.app (the first request can take about a minute, because the free backend server needs to wake up)
+Live demo: https://docs-qa-bot.vercel.app
 
 ## Tech stack
 
@@ -125,7 +125,8 @@ The frontend is on Vercel and the backend is on Render. The frontend calls the l
 - Not every sentence in the answer always gets its own quote, but the second AI check removes claims that are not confirmed.
 - The answer and the check use the same AI model. Next step: a different or stronger model for the check, so it is more independent, but it is slower and costs more.
 - There is no limit for the number of files or questions. For a real product I would add a maximum file size and number of questions, because of time and API cost.
-- The live demo has no LibreOffice, so Word pages are approximate there. The free Render server sleeps after 15 minutes, and then the uploaded documents are lost. All visitors share the same documents.
+- Questions about all documents at once (for example "summarize every document") can miss a document, because the AI gets only the 5 best chunks. Next step: for such questions, take the best chunks from every document.
+- The live demo has no LibreOffice, so Word pages are approximate there. Uploaded documents are lost when the server restarts, and all visitors share the same documents.
 - Comparing the first 4 letters is a simple solution for Serbian word endings. A real Serbian stemmer would be better.
 - The frontend has one component and one service (ApiService) for the backend calls. For a bigger app I would split the upload, questions, answers and progress pop-up into separate components.
 - Next step: an automatic test that runs all test questions and measures accuracy after every change.
