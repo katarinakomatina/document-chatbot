@@ -2,3 +2,6 @@ fastapi
 uvicorn
 python-dotenv
 openai
+pypdf
+python-docx
+python-multipart
