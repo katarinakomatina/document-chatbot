@@ -58,7 +58,7 @@ def upload(files: list[UploadFile]):
         file_number = 1
 
         for name, data in uploaded:
-            yield json.dumps({"phase": f"Reading {name} ({file_number}/{len(uploaded)})"}) + "\n"
+            yield json.dumps({"phase": f"Reading {name} ({file_number}/{len(uploaded)})", "step": 0}) + "\n"
             file_number += 1
 
             for chunk in list(chunks):
@@ -107,7 +107,7 @@ def upload(files: list[UploadFile]):
             if not any(item["document"] == name and item["text"].strip() for item in pages):
                 empty_files.append(name)
 
-        yield json.dumps({"phase": "Splitting text into chunks"}) + "\n"
+        yield json.dumps({"phase": "Splitting text into chunks", "step": 1}) + "\n"
 
         groups = []
         for item in pages:
@@ -137,7 +137,7 @@ def upload(files: list[UploadFile]):
                 start = end - OVERLAP_WORDS
 
         for start in range(0, len(new_chunks), 100):
-            yield json.dumps({"phase": f"Indexing chunks ({min(start + 100, len(new_chunks))}/{len(new_chunks)})"}) + "\n"
+            yield json.dumps({"phase": f"Indexing chunks ({min(start + 100, len(new_chunks))}/{len(new_chunks)})", "step": 2}) + "\n"
             batch = new_chunks[start:start + 100]
             response = client.embeddings.create(model=EMBEDDING_MODEL, input=[chunk["text"] for chunk in batch])
             for chunk, item in zip(batch, response.data):
@@ -183,14 +183,14 @@ def ask(request: AskRequest):
         question_number = 1
 
         for question in request.questions:
-            prefix = f"Question {question_number}/{len(request.questions)}: " if len(request.questions) > 1 else ""
+            progress = {"question": question_number, "questions": len(request.questions)}
             question_number += 1
 
             if not chunks:
                 answers.append({"question": question, "found": False, "answer": "No documents uploaded yet.", "citations": []})
                 continue
 
-            yield json.dumps({"phase": prefix + "Searching documents"}) + "\n"
+            yield json.dumps({"phase": "Searching documents", "step": 0, **progress}) + "\n"
 
             question_embedding = client.embeddings.create(model=EMBEDDING_MODEL, input=[question]).data[0].embedding
             question_words = set(re.findall(r"\w+", question.lower().translate(TO_LATIN)))
@@ -235,7 +235,7 @@ def ask(request: AskRequest):
 
             script = "Cyrillic" if re.search(r"[\u0400-\u04FF]", question) else "Latin"
 
-            yield json.dumps({"phase": prefix + "Writing answer"}) + "\n"
+            yield json.dumps({"phase": "Writing answer", "step": 1, **progress}) + "\n"
 
             response = client.responses.create(
                 model=CHAT_MODEL,
@@ -251,7 +251,7 @@ def ask(request: AskRequest):
                 answers.append({"question": question, "found": False, "answer": "The answer could not be read. Please try again.", "citations": []})
                 continue
 
-            yield json.dumps({"phase": prefix + "Checking quotes"}) + "\n"
+            yield json.dumps({"phase": "Checking quotes", "step": 2, **progress}) + "\n"
 
             citations = []
             for citation in result.get("citations", []):
@@ -281,7 +281,7 @@ def ask(request: AskRequest):
                 answers.append({"question": question, "found": False, "answer": "I could not find a reliable answer with an exact quote in the uploaded documents.", "citations": []})
                 continue
 
-            yield json.dumps({"phase": prefix + "Checking answer"}) + "\n"
+            yield json.dumps({"phase": "Checking answer", "step": 3, **progress}) + "\n"
 
             quotes_text = "\n".join(f"- {citation['quote']}" for citation in citations)
             check = client.responses.create(

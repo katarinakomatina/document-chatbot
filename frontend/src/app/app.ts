@@ -1,4 +1,4 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { HttpClient, HttpDownloadProgressEvent, HttpEvent, HttpEventType } from '@angular/common/http';
 
 interface Citation {
@@ -9,6 +9,14 @@ interface Citation {
   quote: string;
 }
 
+interface Progress {
+  title: string;
+  steps: string[];
+  step: number;
+  detail: string;
+  percent: number;
+}
+
 interface Answer {
   question: string;
   found: boolean;
@@ -17,6 +25,8 @@ interface Answer {
 }
 
 const API_URL = 'http://127.0.0.1:8000';
+const UPLOAD_STEPS = ['Reading files', 'Splitting text', 'Indexing chunks'];
+const ASK_STEPS = ['Searching documents', 'Writing answer', 'Checking quotes', 'Checking answer'];
 
 @Component({
   imports: [],
@@ -28,12 +38,12 @@ export class App {
   private http = inject(HttpClient);
 
   protected files = signal<string[]>([]);
-  protected uploadPhase = signal('');
   protected uploadError = signal('');
   protected questions = signal<string[]>(['']);
-  protected askPhase = signal('');
   protected askError = signal('');
   protected answers = signal<Answer[]>([]);
+  protected progress = signal<Progress | null>(null);
+  protected busy = computed(() => this.progress() !== null);
 
   private lastLine(event: HttpEvent<string>) {
     const text = event.type === HttpEventType.Response ? (event.body ?? '') : ((event as HttpDownloadProgressEvent).partialText ?? '');
@@ -53,7 +63,7 @@ export class App {
     }
     input.value = '';
 
-    this.uploadPhase.set('Uploading files');
+    this.progress.set({ title: 'Processing documents', steps: UPLOAD_STEPS, step: 0, detail: 'Uploading files', percent: 0 });
     this.uploadError.set('');
 
     this.http.post(`${API_URL}/upload`, formData, { observe: 'events', reportProgress: true, responseType: 'text' }).subscribe({
@@ -61,7 +71,13 @@ export class App {
         if (httpEvent.type === HttpEventType.DownloadProgress) {
           const line = this.lastLine(httpEvent);
           if (line?.phase) {
-            this.uploadPhase.set(line.phase);
+            this.progress.set({
+              title: 'Processing documents',
+              steps: UPLOAD_STEPS,
+              step: line.step,
+              detail: line.phase,
+              percent: ((line.step + 1) / UPLOAD_STEPS.length) * 100,
+            });
           }
         }
         if (httpEvent.type === HttpEventType.Response) {
@@ -70,12 +86,12 @@ export class App {
           if (line.empty_files.length > 0) {
             this.uploadError.set(`No text found in ${line.empty_files.join(', ')}. Scanned documents are not supported.`);
           }
-          this.uploadPhase.set('');
+          this.progress.set(null);
         }
       },
       error: () => {
         this.uploadError.set('Upload failed. Is the backend running?');
-        this.uploadPhase.set('');
+        this.progress.set(null);
       },
     });
   }
@@ -96,11 +112,11 @@ export class App {
     const questions = this.questions()
       .map((question) => question.trim())
       .filter((question) => question !== '');
-    if (questions.length === 0 || this.askPhase() !== '') {
+    if (questions.length === 0 || this.busy()) {
       return;
     }
 
-    this.askPhase.set('Sending questions');
+    this.progress.set({ title: 'Answering questions', steps: ASK_STEPS, step: 0, detail: '', percent: 0 });
     this.askError.set('');
 
     this.http.post(`${API_URL}/ask`, { questions }, { observe: 'events', reportProgress: true, responseType: 'text' }).subscribe({
@@ -108,19 +124,25 @@ export class App {
         if (httpEvent.type === HttpEventType.DownloadProgress) {
           const line = this.lastLine(httpEvent);
           if (line?.phase) {
-            this.askPhase.set(line.phase);
+            this.progress.set({
+              title: 'Answering questions',
+              steps: ASK_STEPS,
+              step: line.step,
+              detail: line.questions > 1 ? `Question ${line.question} of ${line.questions}` : '',
+              percent: (((line.question - 1) * ASK_STEPS.length + line.step + 1) / (line.questions * ASK_STEPS.length)) * 100,
+            });
           }
         }
         if (httpEvent.type === HttpEventType.Response) {
           const line = this.lastLine(httpEvent);
           this.answers.update((answers) => [...answers, ...line.answers]);
           this.questions.set(['']);
-          this.askPhase.set('');
+          this.progress.set(null);
         }
       },
       error: () => {
         this.askError.set('Something went wrong. Please try again.');
-        this.askPhase.set('');
+        this.progress.set(null);
       },
     });
   }
