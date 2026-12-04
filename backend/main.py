@@ -20,7 +20,7 @@ load_dotenv()
 client = OpenAI()
 
 app = FastAPI()
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:4200"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:4200", "https://docs-qa-bot.vercel.app"], allow_methods=["*"], allow_headers=["*"])
 
 chunks = []
 

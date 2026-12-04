@@ -24,7 +24,7 @@ interface Answer {
   citations: Citation[];
 }
 
-const API_URL = 'http://127.0.0.1:8000';
+const API_URL = location.hostname === 'localhost' ? 'http://127.0.0.1:8000' : 'https://document-chatbot-7v8o.onrender.com';
 const UPLOAD_STEPS = ['Reading files', 'Splitting text', 'Indexing chunks'];
 const ASK_STEPS = ['Searching documents', 'Writing answer', 'Checking quotes', 'Checking answer'];
 
