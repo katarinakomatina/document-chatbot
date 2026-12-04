@@ -5,9 +5,9 @@
   </header>
 
   <section class="upload">
-    <label class="upload-button" [class.disabled]="uploadPhase() !== ''">
+    <label class="upload-button" [class.disabled]="busy()">
       Upload documents
-      <input type="file" accept=".pdf,.docx" multiple hidden [disabled]="uploadPhase() !== ''" (change)="upload($event)" />
+      <input type="file" accept=".pdf,.docx" multiple hidden [disabled]="busy()" (change)="upload($event)" />
     </label>
 
     @if (uploadError()) {
@@ -20,7 +20,7 @@
           <li>📄 {{ file }}</li>
         }
       </ul>
-    } @else if (!uploadPhase()) {
+    } @else if (!busy()) {
       <p class="hint">No documents uploaded yet.</p>
     }
   </section>
@@ -32,16 +32,16 @@
           [value]="question"
           (input)="updateQuestion(i, $any($event.target).value)"
           placeholder="Ask a question about your documents..."
-          [disabled]="files().length === 0 || askPhase() !== ''"
+          [disabled]="files().length === 0 || busy()"
         />
         @if (questions().length > 1) {
-          <button type="button" class="remove" (click)="removeQuestion(i)" [disabled]="askPhase() !== ''">×</button>
+          <button type="button" class="remove" (click)="removeQuestion(i)" [disabled]="busy()">×</button>
         }
       </div>
     }
     <div class="ask-actions">
-      <button type="button" class="add" (click)="addQuestion()" [disabled]="files().length === 0 || askPhase() !== ''">+ Add question</button>
-      <button type="submit" class="submit" [disabled]="files().length === 0 || askPhase() !== ''">{{ questions().length > 1 ? 'Ask all' : 'Ask' }}</button>
+      <button type="button" class="add" (click)="addQuestion()" [disabled]="files().length === 0 || busy()">+ Add question</button>
+      <button type="submit" class="submit" [disabled]="files().length === 0 || busy()">{{ questions().length > 1 ? 'Ask all' : 'Ask' }}</button>
     </div>
 
     @if (askError()) {
@@ -74,12 +74,23 @@
     }
   </section>
 
-  @if (uploadPhase() || askPhase()) {
+  @if (progress(); as progress) {
     <div class="overlay">
       <div class="modal">
-        <div class="spinner"></div>
-        <h2>{{ uploadPhase() ? 'Processing documents' : 'Answering questions' }}</h2>
-        <p>{{ uploadPhase() || askPhase() }}...</p>
+        <h2>{{ progress.title }}</h2>
+        @if (progress.detail) {
+          <p class="detail">{{ progress.detail }}</p>
+        }
+        <div class="bar">
+          <div class="bar-fill" [style.width.%]="progress.percent"></div>
+        </div>
+        <ol class="steps">
+          @for (step of progress.steps; track step; let i = $index) {
+            <li [class.done]="i < progress.step" [class.current]="i === progress.step">
+              {{ i < progress.step ? '✓' : i === progress.step ? '●' : '○' }} {{ step }}
+            </li>
+          }
+        </ol>
       </div>
     </div>
   }
