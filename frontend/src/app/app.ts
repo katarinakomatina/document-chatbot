@@ -67,6 +67,9 @@ export class App {
         if (httpEvent.type === HttpEventType.Response) {
           const line = this.lastLine(httpEvent);
           this.files.update((files) => [...files.filter((file) => !line.files.includes(file)), ...line.files]);
+          if (line.empty_files.length > 0) {
+            this.uploadError.set(`No text found in ${line.empty_files.join(', ')}. Scanned documents are not supported.`);
+          }
           this.uploadPhase.set('');
         }
       },

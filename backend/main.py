@@ -54,6 +54,7 @@ def upload(files: list[UploadFile]):
 
     def run():
         pages = []
+        empty_files = []
         file_number = 1
 
         for name, data in uploaded:
@@ -103,6 +104,9 @@ def upload(files: list[UploadFile]):
                     page = page_number if has_page_marks else None
                     pages.append({"document": name, "page": page, "page_exact": False, "paragraph": paragraph_number, "text": text})
 
+            if not any(item["document"] == name and item["text"].strip() for item in pages):
+                empty_files.append(name)
+
         yield json.dumps({"phase": "Splitting text into chunks"}) + "\n"
 
         groups = []
@@ -141,7 +145,8 @@ def upload(files: list[UploadFile]):
                 chunk["words"] = re.findall(r"\w+", chunk["text"].lower().translate(TO_LATIN))
 
         chunks.extend(new_chunks)
-        yield json.dumps({"done": True, "files": [name for name, data in uploaded], "chunks_added": len(new_chunks), "chunks_total": len(chunks)}) + "\n"
+        files_with_text = [name for name, data in uploaded if name not in empty_files]
+        yield json.dumps({"done": True, "files": files_with_text, "empty_files": empty_files, "chunks_added": len(new_chunks), "chunks_total": len(chunks)}) + "\n"
 
     return StreamingResponse(run(), media_type="application/x-ndjson")
 
